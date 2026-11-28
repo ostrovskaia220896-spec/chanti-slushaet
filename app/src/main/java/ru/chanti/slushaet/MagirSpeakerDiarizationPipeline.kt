@@ -27,7 +27,19 @@ class MagirSpeakerDiarizationPipeline(
         identityThreshold, identityAmbiguityMargin
     )
 
-    val speakerCount: Int get() = identities.speakerCount
+    private var fixed: FixedVoiceMatcher? = null
+    private val matched = mutableSetOf<String>()
+    val speakerCount: Int get() = if(fixed!=null)matched.size else identities.speakerCount
+
+    fun configureProfiles(wavFiles: Array<File>) {
+        require(wavFiles.size==3)
+        val references=wavFiles.map { wav ->
+            val wave=WaveReader.readWave(wav.absolutePath)
+            require(wave.sampleRate==16000)
+            embeddings.extractReference(wave.samples)
+        }
+        fixed=FixedVoiceMatcher(references)
+    }
 
     @JvmOverloads
     fun processPart(wavFile: File, onStage: ((String) -> Unit)? = null): List<DetectedSpeakerTurn> {
@@ -43,8 +55,10 @@ class MagirSpeakerDiarizationPipeline(
         onStage?.invoke("сопоставление голосов между частями")
         val resolved = HashMap<String, String>()
         for ((localSpeaker, vectors) in vectorsByLocalSpeaker) {
-            val match = identities.assign(vectors)
-            resolved[localSpeaker] = match.speakerId ?: "unknown"
+            val matcher=fixed
+            val id=if(matcher!=null) matcher.assign(vectors) else identities.assign(vectors).speakerId
+            if(id!=null)matched.add(id)
+            resolved[localSpeaker] = id ?: "unknown"
         }
         return localTurns.map { turn ->
             DetectedSpeakerTurn(

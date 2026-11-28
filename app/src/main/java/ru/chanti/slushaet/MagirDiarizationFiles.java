@@ -42,13 +42,13 @@ final class MagirDiarizationFiles {
     }
 
     static void buildTranscript(File dir,File[] parts,File[] speakerFiles,
-            File destination)throws Exception{
+            File destination,String[] names)throws Exception{
         if(parts.length!=speakerFiles.length)throw new IllegalArgumentException("Part count mismatch");
         File temporary=new File(destination.getParentFile(),destination.getName()+".tmp");
         try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(
                 new FileOutputStream(temporary,false),StandardCharsets.UTF_8))){
             out.write("МИРЫ МАГИРА — черновая расшифровка с автоматическим разделением голосов\n");
-            out.write("Номера голосов предварительные. Имена участников автоматически не определяются.\n");
+            out.write("Имена определены автоматически по трём локальным образцам и требуют проверки.\n");
             out.write("Неопределённые и перекрывающиеся реплики отмечены отдельно. Исходный текст Whisper не изменён.\n\n");
             for(int p=0;p<parts.length;p++){
                 File whisperFile=new File(dir,MagirFileRules.segmentsForAudio(parts[p].getName()));
@@ -89,7 +89,7 @@ final class MagirDiarizationFiles {
                             speaker=SpeakerAlignment.assign(
                                 whisperOffset+start,whisperOffset+end,turns);
                         String time=start>=0?clock(whisperOffset+start):"время не определено";
-                        out.write("["+time+"] ["+label(speaker)+"] "+text);
+                        out.write("["+time+"] ["+label(speaker,names)+"] "+text);
                         out.newLine();
                     }
                 }
@@ -126,7 +126,13 @@ final class MagirDiarizationFiles {
         return String.format(Locale.US,"%02d:%02d:%02d",
             seconds/3600,(seconds/60)%60,seconds%60);
     }
-    private static String label(String id){
+    private static String label(String id,String[] names){
+        if(id!=null&&id.startsWith("profile_")){
+            try{int index=Integer.parseInt(id.substring(8))-1;
+                if(index>=0&&index<names.length)return names[index];
+            }catch(NumberFormatException ignored){}
+            return "Голос не определён";
+        }
         if("multiple".equals(id))return "Несколько голосов";
         if("unknown".equals(id)||id==null||id.isEmpty())return "Голос не определён";
         if(id.startsWith("speaker_")){

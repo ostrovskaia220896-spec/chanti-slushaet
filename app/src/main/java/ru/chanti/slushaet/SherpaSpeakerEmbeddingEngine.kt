@@ -14,8 +14,8 @@ import java.io.File
 class SherpaSpeakerEmbeddingEngine(
     modelFile: File,
     numThreads: Int = 2,
-    private val minTurnMs: Long = 1800L,
-    private val maxEmbeddingsPerSpeaker: Int = 3,
+    private val minTurnMs: Long = 1200L,
+    private val maxEmbeddingsPerSpeaker: Int = 6,
     private val maxSecondsPerEmbedding: Int = 6
 ) : Closeable {
     private val extractor: SpeakerEmbeddingExtractor
@@ -62,21 +62,43 @@ class SherpaSpeakerEmbeddingEngine(
                 val end = (turn.endMs * 16L).toInt().coerceIn(start, minOf(sampleCount, maxEnd))
                 if (end - start < 16000) continue
                 val segment = samples.copyOfRange(start, end)
-                val stream: OnlineStream = extractor.createStream()
-                try {
-                    stream.acceptWaveform(segment, 16000)
-                    stream.inputFinished()
-                    if (extractor.isReady(stream)) {
-                        val embedding = extractor.compute(stream)
-                        if (embedding.isNotEmpty()) vectors.add(embedding)
-                    }
-                } finally {
-                    stream.release()
-                }
+                compute(segment)?.let { vectors.add(it) }
             }
             result[speakerId] = vectors
         }
         return result
+    }
+
+    private fun compute(samples: FloatArray): FloatArray? {
+        val stream: OnlineStream = extractor.createStream()
+        try {
+            stream.acceptWaveform(samples, 16000)
+            stream.inputFinished()
+            if (!extractor.isReady(stream)) return null
+            return extractor.compute(stream).takeIf { it.isNotEmpty() && it.all { x -> x.isFinite() } }
+        } finally { stream.release() }
+    }
+
+    // Multiple windows capture variation in delivery. Avoid near-silent windows.
+    fun extractReference(samples: FloatArray): List<FloatArray> {
+        val size = 64000
+        val windows = (0..maxOf(0, samples.size-size) step 48000).mapNotNull { start ->
+            if (start+size>samples.size) null else {
+                val chunk=samples.copyOfRange(start,start+size)
+                var active=0
+                for (frame in 0 until 200) {
+                    var energy=0.0
+                    for (i in frame*320 until (frame+1)*320) energy+=chunk[i].toDouble()*chunk[i]
+                    if (energy/320>0.00001) active++
+                }
+                if(active>=60) Pair(start,active) else null
+            }
+        }
+        if(windows.isEmpty())return emptyList()
+        val stride=maxOf(1, (windows.size+15)/16)
+        return windows.filterIndexed { index,_ -> index%stride==0 }.mapNotNull {
+            compute(samples.copyOfRange(it.first,it.first+size))
+        }
     }
 
     private fun overlapsAnotherSpeaker(

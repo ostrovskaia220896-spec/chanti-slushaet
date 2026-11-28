@@ -179,10 +179,18 @@ public final class MagirDiarizationService extends Service {
                     }
                     return kotlin.Unit.INSTANCE;
                 });
+            if(!VoiceProfileStore.ready(this))throw new IllegalStateException("Добавь три образца голосов");
+            String[] profileNames=VoiceProfileStore.names(this);
             stage("Инициализация нативных моделей Sherpa");
             try(MagirSpeakerDiarizationPipeline pipeline=
                     new MagirSpeakerDiarizationPipeline(models.getSegmentation(),
                         models.getEmbedding(),2,0.5f,0.5f,0.06f)){
+                stage("Подготавливаю три постоянных голоса");
+                File[] refs=new File[3];
+                try{
+                    for(int i=0;i<3;i++)refs[i]=MagirWavConverter.convert(VoiceProfileStore.file(this,i),getCacheDir());
+                    pipeline.configureProfiles(refs);
+                }finally{for(File ref:refs)if(ref!=null)ref.delete();}
                 double offset=0;
                 for(int i=0;i<parts.length;i++){
                     if(Thread.currentThread().isInterrupted())throw new InterruptedException();
@@ -212,7 +220,7 @@ public final class MagirDiarizationService extends Service {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             stage("Сборка итогового текста с голосами");
             File transcriptTemp=new File(dir,"transcript_diarized_ru.build");
-            MagirDiarizationFiles.buildTranscript(dir,parts,temporary,transcriptTemp);
+            MagirDiarizationFiles.buildTranscript(dir,parts,temporary,transcriptTemp,profileNames);
             for(int i=0;i<temporary.length;i++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException();
                 MagirSessions.replaceFile(temporary[i],finalFiles[i]);
@@ -245,7 +253,7 @@ public final class MagirDiarizationService extends Service {
                 if(turns==null)continue;
                 for(int i=0;i<turns.length();i++){
                     String id=turns.optJSONObject(i).optString("speakerId","unknown");
-                    if(id.startsWith("speaker_"))ids.add(id);
+                    if(id.startsWith("speaker_")||id.startsWith("profile_"))ids.add(id);
                 }
             }catch(Exception ignored){}
         }

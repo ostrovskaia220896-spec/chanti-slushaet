@@ -41,10 +41,11 @@ public final class MainActivity extends Activity {
     private static final int WHITE=Color.rgb(245,240,251),SUB=Color.rgb(193,183,209);
     private static final int ACCENT=Color.rgb(190,157,255);
     private static final int MIC_REQUEST=1801,ZIP_REQUEST=1802,TEXT_REQUEST=1803,MODEL_IMPORT_REQUEST=1804,
-        ZIP_IMPORT_REQUEST=1805,TXT_IMPORT_REQUEST=1806,DIARIZED_TEXT_REQUEST=1807;
+        ZIP_IMPORT_REQUEST=1805,TXT_IMPORT_REQUEST=1806,DIARIZED_TEXT_REQUEST=1807,VOICE_PROFILE_REQUEST=1810;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private TextView musicTitle,musicArtist,musicStatus,listenerStatus,videoStatus;
-    private TextView magirState,asrState,selectedState,diarizationState;
+    private TextView magirState,asrState,selectedState,diarizationState,voiceProfileState;
+    private boolean profileImporting=false;
     private Button listen,record,transcribe,diarize,zip,txt,speakerTxt,chooser;
     private File pendingExportSession;
     private File pendingTextImportSession;
@@ -145,6 +146,8 @@ public final class MainActivity extends Activity {
         magir.addView(button("⚙ Не удалось скачать модель? Исправить",false,
             v->showModelRecovery()),space(8));
         asrState=text("",13,SUB,false);magir.addView(asrState,space(7));
+        magir.addView(button("👥 Три постоянных голоса Магира",false,v->showVoiceProfiles()),space(12));
+        voiceProfileState=text("",13,SUB,false);magir.addView(voiceProfileState,space(6));
         diarize=button("👥 Различить голоса",false,v->startDiarizationWithConsent());
         magir.addView(diarize,space(12));
         diarizationState=text("",13,SUB,false);magir.addView(diarizationState,space(7));
@@ -334,6 +337,44 @@ public final class MainActivity extends Activity {
             .setPositiveButton("Скачать и расшифровать",(d,w)->launchTranscriber())
             .setNegativeButton("Отмена",null).show();
     }
+    private void showVoiceProfiles(){
+        if(profileImporting||MagirDiarizationService.isBusy(this)){
+            Toast.makeText(this,"Дождись завершения текущей операции",Toast.LENGTH_SHORT).show();return;
+        }
+        String[] items=new String[4];
+        for(int i=0;i<3;i++)items[i]=VoiceProfileStore.name(this,i)+
+            (VoiceProfileStore.has(this,i)?" — заменить образец":" — добавить образец");
+        items[3]="Удалить все образцы";
+        new AlertDialog.Builder(this).setTitle("Три постоянных участника")
+            .setMessage("Добавь по одному отдельному аудиофайлу каждого участника с его согласия. "+
+                "Имя берётся из названия файла. Образцы остаются в приватной папке телефона "+
+                "и используются автоматически для всех игр.")
+            .setPositiveButton("Настроить",(d,w)->new AlertDialog.Builder(this)
+                .setTitle("Образцы голосов").setItems(items,(dd,slot)->{
+                    if(slot==3){
+                        new AlertDialog.Builder(this).setTitle("Удалить образцы?")
+                            .setMessage("Записи игр и расшифровки останутся.")
+                            .setPositiveButton("Удалить",(a,b)->{VoiceProfileStore.clear(this);update();})
+                            .setNegativeButton("Отмена",null).show();return;
+                    }
+                    Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("audio/*");
+                    startActivityForResult(pick,VOICE_PROFILE_REQUEST+slot);
+                }).show())
+            .setNegativeButton("Закрыть",null).show();
+    }
+    private void importVoiceProfile(int slot,Uri uri){
+        if(profileImporting||MagirDiarizationService.isBusy(this))return;
+        profileImporting=true;update();
+        new Thread(()->{
+            String message;
+            try{VoiceProfileStore.importSample(this,slot,uri);message="Образец сохранён";}
+            catch(Exception e){message="Не удалось импортировать: "+e.getMessage();}
+            final String result=message;
+            handler.post(()->{profileImporting=false;update();
+                Toast.makeText(this,result,Toast.LENGTH_LONG).show();});
+        },"VoiceProfileImport").start();
+    }
     private void startDiarizationWithConsent(){
         File chosen=sessionDir();
         if(chosen==null||MagirSessions.audio(chosen).length==0){
@@ -360,14 +401,18 @@ public final class MainActivity extends Activity {
         if(MagirDiarizationService.isBusy(this)){
             Toast.makeText(this,"Уже идёт разделение голосов в другой записи",Toast.LENGTH_LONG).show();return;
         }
+        if(profileImporting){Toast.makeText(this,"Дождись импорта образца",Toast.LENGTH_SHORT).show();return;}
+        if(!VoiceProfileStore.ready(this)){
+            showVoiceProfiles();return;
+        }
         if(SpeakerModelInstaller.INSTANCE.installed(this)){
             launchDiarization();return;
         }
         new AlertDialog.Builder(this).setTitle("Скачать модели для голосов")
             .setMessage("Нужно один раз скачать две модели общим размером около 31 МиБ. " +
                 "После этого разделение выполняется полностью на телефоне: аудиозаписи никуда не отправляются. " +
-                "Голосовые признаки существуют только в памяти во время обработки и не сохраняются между играми. " +
-                "Количество участников заранее задавать не нужно; спорные реплики будут отмечены как неопределённые.")
+                "Три локальных образца используются автоматически. Голосовые признаки вычисляются в памяти. " +
+                "Спорные реплики будут отмечены как неопределённые.")
             .setPositiveButton("Скачать и различить",(d,w)->launchDiarization())
             .setNegativeButton("Отмена",null).show();
     }
@@ -489,6 +534,9 @@ public final class MainActivity extends Activity {
             if(req==TEXT_REQUEST||req==DIARIZED_TEXT_REQUEST)pendingExportSession=null;
             if(req==TXT_IMPORT_REQUEST)pendingTextImportSession=null;
             return;
+        }
+        if(req>=VOICE_PROFILE_REQUEST&&req<VOICE_PROFILE_REQUEST+3){
+            importVoiceProfile(req-VOICE_PROFILE_REQUEST,data.getData());return;
         }
         if(req==MODEL_IMPORT_REQUEST){
             importSelectedModel(data.getData());return;
@@ -613,7 +661,9 @@ public final class MainActivity extends Activity {
         File diarized=dir==null?null:new File(dir,"transcript_diarized_ru.txt");
         diarize.setText(diarBusy?"⏳ Различаю голоса…":
             diarized!=null&&diarized.isFile()?"↻ Повторить разделение голосов":"👥 Различить голоса");
-        diarize.setEnabled(has&&done&&timed&&!currentRecording&&!diarBusy);
+        voiceProfileState.setText(profileImporting?"Импорт образца…":
+            "Образцы: "+VoiceProfileStore.count(this)+"/3 · "+VoiceProfileStore.summary(this));
+        diarize.setEnabled(has&&done&&timed&&!currentRecording&&!diarBusy&&!profileImporting);
         speakerTxt.setEnabled(diarized!=null&&diarized.isFile()&&diarized.length()>0);
         zip.setEnabled((has||MagirSessions.pendingAudioCount(dir)>0)&&!currentRecording);
         txt.setEnabled(MagirSessions.transcript(dir)!=null);
