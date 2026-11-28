@@ -1,4 +1,4 @@
-# Чанти слушает — 1.0.0-rc2
+# Чанти слушает — 1.0.0-rc3
 
 Android-приложение с двумя независимыми потоками:
 - **Музыкальный дневник:** Android MediaSession, доступные события play/pause/skip и рейтинги/лайки, метаданные поддерживаемых видеоплееров.
@@ -7,7 +7,7 @@ Android-приложение с двумя независимыми потока
 ## Стабильный идентификатор
 - Permanent signed application ID: `ru.chanti.slushaet.release`.
 - Existing debug builds keep `ru.chanti.slushaet`; release label: «Чанти слушает 1.0».
-- Version code: `101`; version name: `1.0.0-rc2`.
+- Version code: `102`; version name: `1.0.0-rc3`.
 - The new release installs beside the existing debug app. This deliberate one-time migration allows the user to verify all audio and timestamps without uninstalling the old app. All future signed releases must keep this same application ID and signing certificate.
 - Earlier experimental packages .v06/.v07/.v08 remain separate. Export ZIP/TXT first.
 

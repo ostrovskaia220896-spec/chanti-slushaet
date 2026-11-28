@@ -74,7 +74,7 @@ public final class MagirDiarizationService extends Service {
                 if(exit.getTimestamp()<started)continue;
                 switch(exit.getReason()){
                     case ApplicationExitInfo.REASON_CRASH:return "ошибка Java (CRASH)";
-                    case ApplicationExitInfo.REASON_CRASH_NATIVE:return "сбой нативной библиотеки (CRASH_NATIVE)";
+                    case ApplicationExitInfo.REASON_CRASH_NATIVE:return "сбой нативной библиотеки (CRASH_NATIVE), сигнал/статус "+exit.getStatus();
                     case ApplicationExitInfo.REASON_LOW_MEMORY:return "нехватка памяти";
                     case ApplicationExitInfo.REASON_ANR:return "приложение не отвечало";
                     case ApplicationExitInfo.REASON_USER_REQUESTED:return "остановка по запросу пользователя";

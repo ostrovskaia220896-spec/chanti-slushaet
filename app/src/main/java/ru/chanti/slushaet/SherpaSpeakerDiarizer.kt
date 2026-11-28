@@ -78,23 +78,16 @@ class SherpaSpeakerDiarizer(
         }
     }
 
-    fun process(
-        samples: FloatArray,
-        onProgress: ((processedChunks: Int, totalChunks: Int) -> Unit)? = null
-    ): List<DetectedSpeakerTurn> {
+    fun process(samples: FloatArray): List<DetectedSpeakerTurn> {
         require(samples.isNotEmpty()) { "Audio is empty" }
         // pyannote 3.0 at 16 kHz uses a 160000-sample window and 16000-sample hop.
         // Avoid the native partial-last-window path that can terminate the process
         // (sherpa-onnx issue #4288). Padding is only a temporary analysis input.
         val input = SpeakerWindowPadding.pad(samples)
         val realEndMs = samples.size.toLong() / 16L
-        val segments = diarizer.processWithCallback(
-            input,
-            { processed: Int, total: Int, ignored: Long ->
-                onProgress?.invoke(processed, total)
-                0
-            }
-        )
+        // Progress was never consumed by the caller. Use the direct JNI entry point
+        // to remove the callback bridge from the native inference path (RC2 native crash).
+        val segments = diarizer.process(input)
         return segments
             .filter { it.start.isFinite() && it.end.isFinite() && it.start >= 0f &&
                 it.end > it.start && it.speaker >= 0 }
