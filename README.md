@@ -1,15 +1,15 @@
-# Чанти слушает — 1.0.0-rc1
+# Чанти слушает — 1.0.0-rc2
 
 Android-приложение с двумя независимыми потоками:
 - **Музыкальный дневник:** Android MediaSession, доступные события play/pause/skip и рейтинги/лайки, метаданные поддерживаемых видеоплееров.
 - **Миры Магира:** фоновая запись AAC/M4A фрагментами по пять минут и локальная расшифровка Whisper Small.
 
 ## Стабильный идентификатор
-- Application ID: `ru.chanti.slushaet`
-- Version code: `100`
-- Version name: `1.0.0-rc1`
-
-Пакеты `ru.chanti.slushaet.v06/.v07/.v08` — отдельные экспериментальные приложения. Новая установка не может читать их приватные папки. Экспортируйте ZIP/TXT из старых версий и импортируйте в 1.0; не удаляйте старые приложения до проверки резервных копий.
+- Permanent signed application ID: `ru.chanti.slushaet.release`.
+- Existing debug builds keep `ru.chanti.slushaet`; release label: «Чанти слушает 1.0».
+- Version code: `101`; version name: `1.0.0-rc2`.
+- The new release installs beside the existing debug app. This deliberate one-time migration allows the user to verify all audio and timestamps without uninstalling the old app. All future signed releases must keep this same application ID and signing certificate.
+- Earlier experimental packages .v06/.v07/.v08 remain separate. Export ZIP/TXT first.
 
 ## Сохранность сессий
 - Каждая запись получает уникальную папку; совпадение временной метки не перезаписывает предыдущую.
@@ -21,24 +21,17 @@ Android-приложение с двумя независимыми потока
 - ZIP/TXT экспортируются из выбранной сессии. Импорт принимает только известные плоские имена файлов и ограничивает число/размер файлов.
 
 ## Сборка и подпись
-GitHub Actions запускает unit-тесты и собирает debug APK для технической проверки. **Debug APK не предназначен для установки поверх предыдущей версии**: временный runner не хранит постоянную подпись.
-
-Подписанный release APK создаётся после настройки GitHub Actions repository secrets:
-- `CHANTI_KEYSTORE_BASE64` — base64 постоянного Android keystore;
-- `CHANTI_KEYSTORE_PASSWORD`;
-- `CHANTI_KEY_ALIAS`;
-- `CHANTI_KEY_PASSWORD`.
-
-Keystore не хранится в репозитории. Один и тот же ключ должен использоваться для всех будущих обновлений `ru.chanti.slushaet`.
+GitHub Actions runs unit tests and builds debug APKs. Only the release branch builds the signed release, when repository secret `CHANTI_SIGNING_BUNDLE` is present. The secret is a private JSON bundle (PKCS12 keystore encoded in base64, storePassword, keyAlias, keyPassword). Never commit, print, upload, or share the bundle. Keep an offline backup. The signing script checks the public certificate fingerprint before building and verifies the APK signature afterwards. If the secret is absent, the workflow generates only a debug artifact.
 
 ## Перенос
-1. Из старой версии экспортировать ZIP с аудио и TXT.
-2. Установить подписанный `ru.chanti.slushaet`.
-3. Импортировать ZIP в «Миры Магира»; при необходимости добавить отдельный TXT.
-4. Сверить число фрагментов и открыть расшифровку. Только после проверки решать, можно ли удалять старые приложения.
+1. В текущем приложении экспортировать ZIP **после завершения Whisper**, включая 48 M4A, 48 Whisper TXT, 48 Whisper JSON и общий TXT; проверить состав архива.
+2. Установить подписанный `ru.chanti.slushaet.release` рядом со старым приложением.
+3. Импортировать ZIP, проверить 48/48 и временные отметки. Не запускать Whisper повторно, если всё импортировано.
+4. Проверить разделение голосов и музыку; сохранить исходное приложение и резервную копию до проверки.
+5. Проверить следующее подписанное обновление с сохранением данных; только потом решать, можно ли удалять тестовое приложение.
 
 ## Честные ограничения
-- Whisper Small работает локально, но пока не различает участников (диаризация не реализована).
+- Whisper Small работает локально. Отдельная экспериментальная диаризация Sherpa интегрирована; исправление вылета и качество ещё не подтверждены на телефоне.
 - Во время распознавания показываются этап, номер части и прошедшее время; процент внутри нативного вызова не выдумывается.
 - Яндекс SpeechKit рассматривается как будущая официальная облачная альтернатива с явным согласием и пользовательским ключом. Внутренние интерфейсы Алисы не извлекаются.
 - Приложение не может самостоятельно дописать сообщение в произвольный уже открытый чат ChatGPT. Музыкальный дневник можно скопировать; Chanti Bridge — отдельный канал обмена.

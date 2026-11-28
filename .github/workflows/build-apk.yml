@@ -10,11 +10,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      CHANTI_KEYSTORE_BASE64: ${{ secrets.CHANTI_KEYSTORE_BASE64 }}
-      CHANTI_KEYSTORE_PASSWORD: ${{ secrets.CHANTI_KEYSTORE_PASSWORD }}
-      CHANTI_KEY_ALIAS: ${{ secrets.CHANTI_KEY_ALIAS }}
-      CHANTI_KEY_PASSWORD: ${{ secrets.CHANTI_KEY_PASSWORD }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -43,26 +38,22 @@ jobs:
           echo "4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50  app/libs/sherpa-onnx-2.0.3.aar" | sha256sum --check
       - name: Unit tests and debug APK
         run: gradle --no-daemon testDebugUnitTest assembleDebug
-      - name: Prepare stable release signing key
-        if: ${{ env.CHANTI_KEYSTORE_BASE64 != '' }}
-        run: |
-          echo "$CHANTI_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/chanti-release.jks"
-          test -s "$RUNNER_TEMP/chanti-release.jks"
-      - name: Build signed release APK
-        if: ${{ env.CHANTI_KEYSTORE_BASE64 != '' && env.CHANTI_KEYSTORE_PASSWORD != '' && env.CHANTI_KEY_ALIAS != '' && env.CHANTI_KEY_PASSWORD != '' }}
+      - name: Build and verify signed release (optional)
+        id: release
+        if: github.ref == 'refs/heads/release-1.0-dev'
         env:
-          CHANTI_KEYSTORE_PATH: ${{ runner.temp }}/chanti-release.jks
-        run: gradle --no-daemon testReleaseUnitTest assembleRelease
+          CHANTI_SIGNING_BUNDLE: ${{ secrets.CHANTI_SIGNING_BUNDLE }}
+        run: python3 scripts/build_signed_release.py
       - name: Save debug APK for technical testing only
         uses: actions/upload-artifact@v4
         with:
-          name: Chanti-Slushaet-1.0.0-rc1-debug-test
+          name: Chanti-Slushaet-1.0.0-rc2-debug-test
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - name: Save signed release APK
-        if: ${{ env.CHANTI_KEYSTORE_BASE64 != '' && env.CHANTI_KEYSTORE_PASSWORD != '' && env.CHANTI_KEY_ALIAS != '' && env.CHANTI_KEY_PASSWORD != '' }}
+        if: steps.release.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Chanti-Slushaet-1.0.0-rc1-release
+          name: Chanti-Slushaet-1.0.0-rc2-release
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

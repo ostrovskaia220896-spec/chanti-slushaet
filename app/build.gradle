@@ -13,12 +13,14 @@ android {
     namespace 'ru.chanti.slushaet'
     compileSdk 35
     defaultConfig {
-        // Stable ID for all future upgrades. Earlier .v06/.v07/.v08 builds remain separate apps.
+        // Keep the existing debug installation intact. Release has a separate,
+        // permanent suffix so the first signed installation can be verified side by side.
         applicationId 'ru.chanti.slushaet'
+        manifestPlaceholders = [appLabel: 'Чанти слушает']
         minSdk 27
         targetSdk 35
-        versionCode 100
-        versionName '1.0.0-rc1'
+        versionCode 101
+        versionName '1.0.0-rc2'
         ndk {
             abiFilters 'arm64-v8a'
         }
@@ -27,6 +29,7 @@ android {
         release {
             if (hasReleaseSigning) {
                 storeFile file(releaseKeyPath)
+                storeType 'PKCS12'
                 storePassword releaseStorePassword
                 keyAlias releaseKeyAlias
                 keyPassword releaseKeyPassword
@@ -35,6 +38,8 @@ android {
     }
     buildTypes {
         release {
+            applicationIdSuffix '.release'
+            manifestPlaceholders = [appLabel: 'Чанти слушает 1.0']
             if (hasReleaseSigning) signingConfig signingConfigs.release
             minifyEnabled false
         }
