@@ -15,6 +15,9 @@ import java.util.Locale
 /** Runs Whisper.cpp offline; one model loaded for all five-minute session fragments. */
 class WhisperEngine(private val ctx: Context, private val path: String) : AutoCloseable {
     private var model: WhisperModel? = null
+    // Keep the choice constant during a session; quality/model settings are unchanged.
+    val threads: Int = ctx.getSharedPreferences("magir_performance", Context.MODE_PRIVATE)
+        .getInt("whisper_threads", 6).coerceIn(4, 6)
 
     fun open() = runBlocking {
         model = Whisper.loadModel(ctx, path)
@@ -24,7 +27,7 @@ class WhisperEngine(private val ctx: Context, private val path: String) : AutoCl
         val m = model ?: throw IllegalStateException("Whisper model not loaded")
         val result = Whisper.transcribe(
             m, wav.absolutePath,
-            WhisperConfig(language = "ru", translate = false, threads = 4)
+            WhisperConfig(language = "ru", translate = false, threads = threads)
         )
         val spans = JSONArray()
         val untimed = JSONArray()

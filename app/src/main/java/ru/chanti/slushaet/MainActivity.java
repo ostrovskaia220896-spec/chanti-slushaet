@@ -46,6 +46,8 @@ public final class MainActivity extends Activity {
     private TextView musicTitle,musicArtist,musicStatus,listenerStatus,videoStatus;
     private TextView magirState,asrState,selectedState,diarizationState,voiceProfileState;
     private boolean profileImporting=false;
+    private TextView speedState;
+    private Button speedMode;
     private Button listen,record,transcribe,diarize,zip,txt,speakerTxt,chooser;
     private File pendingExportSession;
     private File pendingTextImportSession;
@@ -143,6 +145,9 @@ public final class MainActivity extends Activity {
         transcribe=button("📝 Точная расшифровка Whisper (русский)",false,
             v->startTranscriptionWithConsent());
         magir.addView(transcribe,space(13));
+        speedMode=button("⚡ Скорость Whisper",false,v->chooseSpeedMode());
+        magir.addView(speedMode,space(8));
+        speedState=text("",12,SUB,false);magir.addView(speedState,space(6));
         magir.addView(button("⚙ Не удалось скачать модель? Исправить",false,
             v->showModelRecovery()),space(8));
         asrState=text("",13,SUB,false);magir.addView(asrState,space(7));
@@ -336,6 +341,16 @@ public final class MainActivity extends Activity {
                 "Модель не различает игроков и может ошибаться в магических именах.")
             .setPositiveButton("Скачать и расшифровать",(d,w)->launchTranscriber())
             .setNegativeButton("Отмена",null).show();
+    }
+    private void chooseSpeedMode(){
+        int current=getSharedPreferences("magir_performance",MODE_PRIVATE).getInt("whisper_threads",6);
+        new AlertDialog.Builder(this).setTitle("Скорость Whisper")
+            .setSingleChoiceItems(new String[]{"4 потока — прежний режим","6 потоков — ускоренный (тест)"},current==4?0:1,(d,which)->{
+                getSharedPreferences("magir_performance",MODE_PRIVATE).edit()
+                    .putInt("whisper_threads",which==0?4:6).apply();
+                d.dismiss();update();
+                Toast.makeText(this,"Применится при следующем запуске расшифровки",Toast.LENGTH_LONG).show();
+            }).setNegativeButton("Закрыть",null).show();
     }
     private void showVoiceProfiles(){
         if(profileImporting||MagirDiarizationService.isBusy(this)){
@@ -639,6 +654,10 @@ public final class MainActivity extends Activity {
                 "status_for_"+selectedForStatus.getName(),"Ещё не расшифровывали эту запись");
         asrState.setText(MagirSessions.fullyTranscribed(selectedForStatus)&&MagirSessions.fullyTimed(selectedForStatus)?"Расшифровка и временные отметки сохранены.":asrText);
         File dir=sessionDir();
+        speedMode.setText("⚡ Whisper: "+getSharedPreferences("magir_performance",MODE_PRIVATE)
+            .getInt("whisper_threads",6)+" потоков");
+        speedState.setText(dir==null?"":getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
+            .getString("speed_for_"+dir.getName(),"Замеры появятся после обработки нового фрагмента."));
         boolean has=MagirSessions.audio(dir).length>0;
         chooser.setText("📂 Выбрать запись ("+MagirSessions.all(this).length+")");
         selectedState.setText(dir==null?"Записей пока нет":MagirSessions.label(dir));

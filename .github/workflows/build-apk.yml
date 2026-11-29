@@ -47,13 +47,13 @@ jobs:
       - name: Save debug APK for technical testing only
         uses: actions/upload-artifact@v4
         with:
-          name: Chanti-Slushaet-1.0.0-rc5-debug-test
+          name: Chanti-Slushaet-1.0.0-rc6-debug-test
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - name: Save signed release APK
         if: steps.release.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Chanti-Slushaet-1.0.0-rc5-release
+          name: Chanti-Slushaet-1.0.0-rc6-release
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

@@ -244,6 +244,8 @@ public final class MagirWhisperService extends Service {
             status("Загружаю модель в память телефона…");
             engine.open();
             double offset=0;
+            long totalAudioMs=0,totalWorkMs=0;
+            int processed=0;
             for(int i=0;i<parts.length;i++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException();
                 File part=parts[i];
@@ -256,13 +258,17 @@ public final class MagirWhisperService extends Service {
                 boolean textMissing=!complete.exists()||complete.length()==0;
                 boolean timedMissing=!timed.exists()||timed.length()==0;
                 if(textMissing||timedMissing){
-                    String label="Whisper: часть "+(i+1)+" из "+parts.length;
+                    String label="Whisper ("+engine.getThreads()+" потоков): часть "+(i+1)+" из "+parts.length;
+                    long partStart=android.os.SystemClock.elapsedRealtime();
                     beginPart(label);
                     File wav=null;
                     try{
                         if(temp.exists())temp.delete();
                         wav=MagirWavConverter.convert(part,getCacheDir());
+                        long converted=android.os.SystemClock.elapsedRealtime();
+                        beginPart(label+" · распознавание");
                         engine.transcribe(wav,temp,timedTemp,offset);
+                        long recognized=android.os.SystemClock.elapsedRealtime();
                         if(!temp.exists())throw new IllegalStateException("Не создан черновик");
                         if(temp.length()==0){
                             try(FileWriter f=new FileWriter(temp,true)){f.write("\n");}
@@ -274,7 +280,13 @@ public final class MagirWhisperService extends Service {
                         else if(temp.exists())temp.delete();
                         endPart();
                         rebuild(dir,parts,new File(dir,"transcript_whisper_ru.txt"));
-                        status("Сохранено: часть "+(i+1)+" из "+parts.length);
+                        long work=android.os.SystemClock.elapsedRealtime()-partStart;
+                        totalWorkMs+=work;totalAudioMs+=Math.round(length*1000);processed++;
+                        String metrics="Потоки: "+engine.getThreads()+" · аудио "+elapsed(Math.round(length*1000))+
+                            " · WAV "+elapsed(converted-partStart)+" · Whisper "+elapsed(recognized-converted)+
+                            " · всего "+elapsed(work);
+                        p().edit().putString("speed_for_"+dir.getName(),metrics).apply();
+                        status("Сохранено: часть "+(i+1)+" из "+parts.length+" · "+metrics);
                     }finally{
                         endPart();
                         if(wav!=null)wav.delete();
@@ -287,7 +299,9 @@ public final class MagirWhisperService extends Service {
                 offset+=length;
             }
             rebuild(dir,parts,new File(dir,"transcript_whisper_ru.txt"));
-            status("Готово! Точная расшифровка сохранена (TXT)");
+            status("Готово! Точная расшифровка сохранена (TXT)"+
+                (processed>0?" · "+processed+" частей: аудио "+elapsed(totalAudioMs)+
+                    ", обработка "+elapsed(totalWorkMs):""));
         }catch(InterruptedException e){
             status("Остановлено. Готовые части сохранены, можно продолжить.");
         }catch(Exception e){
