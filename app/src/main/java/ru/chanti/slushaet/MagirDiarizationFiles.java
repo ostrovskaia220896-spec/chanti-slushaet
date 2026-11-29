@@ -67,7 +67,7 @@ final class MagirDiarizationFiles {
                         JSONObject item=speakerSegments.optJSONObject(i);
                         if(item==null)continue;
                         String id=item.optString("speakerId","unknown");
-                        if("unknown".equals(id)||"multiple".equals(id)||id.isEmpty())continue;
+                        if("multiple".equals(id)||id.isEmpty())continue;
                         long start=item.optLong("startMs",-1L);
                         long end=item.optLong("endMs",-1L);
                         if(start>=0&&end>start)
@@ -88,6 +88,10 @@ final class MagirDiarizationFiles {
                         if(start>=0&&end>start)
                             speaker=SpeakerAlignment.assign(
                                 whisperOffset+start,whisperOffset+end,turns);
+                        // Whisper sometimes emits two dialogue turns in one segment.
+                        // Without word timestamps, mark the ambiguity rather than invent a split.
+                        if(text.matches("(?s)^\\s*[-—–].*\\s[-—–]\\s+.+")&&!"unknown".equals(speaker))
+                            speaker="multiple";
                         String time=start>=0?clock(whisperOffset+start):"время не определено";
                         out.write("["+time+"] ["+label(speaker,names)+"] "+text);
                         out.newLine();

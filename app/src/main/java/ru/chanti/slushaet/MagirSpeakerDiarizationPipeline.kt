@@ -60,14 +60,49 @@ class MagirSpeakerDiarizationPipeline(
             if(id!=null)matched.add(id)
             resolved[localSpeaker] = id ?: "unknown"
         }
-        return localTurns.map { turn ->
-            DetectedSpeakerTurn(
-                startMs = turn.startMs,
-                endMs = turn.endMs,
-                speakerId = resolved[turn.speakerId] ?: "unknown",
-                confidence = turn.confidence
-            )
+        val matcher=fixed
+        if(matcher!=null){
+            onStage?.invoke("повторная проверка коротких реплик")
+            for((id,turns) in localTurns.groupBy{it.speakerId}){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                if(resolved[id]!="unknown"&&resolved.containsKey(id))continue
+                val short=embeddings.extractShortEvidence(samples,turns,localTurns)
+                // Require independent agreement if the first pass had contradictory evidence.
+                val first=vectorsByLocalSpeaker[id].orEmpty()
+                val combined=matcher.assign(first+short)
+                if(combined!=null){resolved[id]=combined;matched.add(combined)}
+            }
         }
+        val labels=localTurns.map{resolved[it.speakerId]?:"unknown"}.toMutableList()
+        if(matcher!=null){
+            // Bounded extra inference per five-minute part, longest clean unknown turns first.
+            val retry=localTurns.indices.filter{labels[it]=="unknown"}
+                .sortedByDescending{localTurns[it].endMs-localTurns[it].startMs}.take(24)
+            for(i in retry){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                val evidence=embeddings.extractTurnEvidence(samples,localTurns[i],localTurns)
+                val id=matcher.assign(evidence)
+                if(id!=null){labels[i]=id;matched.add(id)}
+            }
+            // Context may fill a brief gap only between independently matched turns
+            // of the SAME original acoustic cluster with no competing local speaker.
+            val snapshot=labels.toList()
+            for(i in localTurns.indices){
+                val t=localTurns[i]
+                if(snapshot[i]!="unknown"||i==0||i==localTurns.lastIndex||
+                    t.endMs-t.startMs>1500L)continue
+                val before=localTurns[i-1];val after=localTurns[i+1]
+                val id=snapshot[i-1]
+                if(id=="unknown"||id!=snapshot[i+1]||
+                    before.speakerId!=t.speakerId||after.speakerId!=t.speakerId||
+                    t.startMs-before.endMs !in 0L..1500L ||
+                    after.startMs-t.endMs !in 0L..1500L)continue
+                if(localTurns.any{it.speakerId!=t.speakerId&&
+                    it.startMs<after.endMs&&it.endMs>before.startMs})continue
+                labels[i]=id
+            }
+        }
+        return localTurns.mapIndexed { i,turn -> turn.copy(speakerId=labels[i]) }
     }
 
     override fun close() {

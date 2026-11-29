@@ -637,7 +637,7 @@ public final class MainActivity extends Activity {
         String asrText=getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
             .getString(selectedForStatus==null?"status":
                 "status_for_"+selectedForStatus.getName(),"Ещё не расшифровывали эту запись");
-        asrState.setText(asrText);
+        asrState.setText(MagirSessions.fullyTranscribed(dir)&&MagirSessions.fullyTimed(dir)?"Расшифровка и временные отметки сохранены.":asrText);
         File dir=sessionDir();
         boolean has=MagirSessions.audio(dir).length>0;
         chooser.setText("📂 Выбрать запись ("+MagirSessions.all(this).length+")");

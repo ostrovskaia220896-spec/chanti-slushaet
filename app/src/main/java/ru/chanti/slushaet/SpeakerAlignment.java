@@ -15,7 +15,7 @@ final class SpeakerAlignment {
         final String speaker;
         Turn(long start,long end,String id){
             if(start<0||end<=start||id==null||id.trim().isEmpty()
-                    ||UNKNOWN.equals(id)||MULTIPLE.equals(id))
+                    ||MULTIPLE.equals(id))
                 throw new IllegalArgumentException("Invalid speaker interval");
             startMs=start;endMs=end;speaker=id;
         }
@@ -35,6 +35,7 @@ final class SpeakerAlignment {
         }
         double duration=(double)(end-start), best=0, second=0;
         String winner=UNKNOWN;
+        double unknown=0;
         for(Map.Entry<String,List<long[]>> e:bySpeaker.entrySet()){
             List<long[]> intervals=e.getValue();
             intervals.sort(Comparator.comparingLong(a->a[0]));
@@ -45,11 +46,18 @@ final class SpeakerAlignment {
                 else{total+=b-a;a=x[0];b=x[1];}
             }
             double share=(total+b-a)/duration;
+            if(UNKNOWN.equals(e.getKey())){unknown=share;continue;}
             if(share>best){second=best;best=share;winner=e.getKey();}
             else if(share>second)second=share;
         }
         if(second>=0.20)return MULTIPLE;
-        if(best<0.65)return UNKNOWN;
-        return winner;
+        // Unknown acoustic speech is evidence too: never discard it to make a
+        // neighbouring named speaker appear to cover the entire dialogue.
+        if(unknown>=0.20)return UNKNOWN;
+        if(best>=0.65)return winner;
+        // Whisper windows can include trailing silence. Permit a single strong
+        // isolated voice covering half the window, but not another speaker.
+        if(best>=0.50&&best*duration>=350&&second==0&&unknown==0)return winner;
+        return UNKNOWN;
     }
 }

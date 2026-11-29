@@ -69,6 +69,45 @@ class SherpaSpeakerEmbeddingEngine(
         return result
     }
 
+    // Recover evidence from brief, non-overlapping speech of the same local cluster.
+    // Concatenate only speech intervals, not the intervening silence or another voice.
+    fun extractShortEvidence(samples: FloatArray, turns: List<DetectedSpeakerTurn>,
+                             all: List<DetectedSpeakerTurn>): List<FloatArray> {
+        val clean=turns.filter { it.endMs-it.startMs>=350L &&
+            it.startMs>=0 && it.endMs<=samples.size/16L &&
+            !overlapsAnotherSpeaker(it,all) }.sortedBy { it.startMs }
+        val vectors=mutableListOf<FloatArray>()
+        val buffer=FloatArray(48000)
+        var used=0
+        for(turn in clean){
+            val start=(turn.startMs*16).toInt()
+            val end=(turn.endMs*16).toInt()
+            var pos=start
+            while(pos<end && vectors.size<6){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                val n=minOf(end-pos,buffer.size-used)
+                samples.copyInto(buffer,used,pos,pos+n)
+                used+=n;pos+=n
+                if(used==buffer.size){
+                    compute(buffer.copyOf())?.let { vectors.add(it) }
+                    used=0
+                }
+            }
+            if(vectors.size>=6)break
+        }
+        if(used>=16000&&vectors.size<6)compute(buffer.copyOf(used))?.let { vectors.add(it) }
+        return vectors
+    }
+
+    fun extractTurnEvidence(samples: FloatArray, turn: DetectedSpeakerTurn,
+                            all: List<DetectedSpeakerTurn>): List<FloatArray> {
+        if(turn.endMs-turn.startMs<1000L || turn.startMs<0 ||
+            turn.endMs>samples.size/16L || overlapsAnotherSpeaker(turn,all))return emptyList()
+        val start=(turn.startMs*16).toInt()
+        val end=minOf((turn.endMs*16).toInt(),start+64000)
+        return listOfNotNull(compute(samples.copyOfRange(start,end)))
+    }
+
     private fun compute(samples: FloatArray): FloatArray? {
         val stream: OnlineStream = extractor.createStream()
         try {

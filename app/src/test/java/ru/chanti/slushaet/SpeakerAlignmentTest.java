@@ -16,7 +16,13 @@ public class SpeakerAlignmentTest {
     @Test public void littleEvidenceIsUnknown(){assertEquals(SpeakerAlignment.UNKNOWN,
         SpeakerAlignment.assign(0,3000,Arrays.asList(t(0,500,"s1"))));}
     @Test public void repeatedIntervalsDoNotInflateCoverage(){assertEquals(SpeakerAlignment.UNKNOWN,
-        SpeakerAlignment.assign(0,2000,Arrays.asList(t(0,1000,"s1"),t(0,1000,"s1"))));}
+        SpeakerAlignment.assign(0,2000,Arrays.asList(t(0,800,"s1"),t(0,800,"s1"))));}
+    @Test public void isolatedVoiceWithSilence(){assertEquals("s1",
+        SpeakerAlignment.assign(0,2000,Arrays.asList(t(200,1400,"s1"))));}
+    @Test public void unknownSpeechBlocksGuess(){assertEquals(SpeakerAlignment.UNKNOWN,
+        SpeakerAlignment.assign(0,2000,Arrays.asList(t(0,1500,"s1"),t(1500,2000,"unknown"))));}
+    @Test public void smallCompetingVoiceBlocksRelaxedRule(){assertEquals(SpeakerAlignment.UNKNOWN,
+        SpeakerAlignment.assign(0,2000,Arrays.asList(t(0,1100,"s1"),t(1100,1300,"s2"))));}
     @Test public void missingTimesStayUnknown(){assertEquals(SpeakerAlignment.UNKNOWN,
         SpeakerAlignment.assign(0,0,Collections.emptyList()));}
     @Test public void noFixedSpeakerCount(){assertEquals("s17",SpeakerAlignment.assign(100,1000,
