@@ -44,7 +44,7 @@ public final class MagirWhisperService extends Service {
     private final Runnable progressTick=new Runnable(){
         @Override public void run(){
             if(!running||phase.isEmpty())return;
-            status(phase+" · прошло "+elapsed(System.currentTimeMillis()-phaseStarted));
+            status(phase+" · прошло "+elapsed(System.currentTimeMillis()-phaseStarted)+" · "+ProcessingTelemetry.current(MagirWhisperService.this));
             main.postDelayed(this,10000);
         }
     };
@@ -236,12 +236,16 @@ public final class MagirWhisperService extends Service {
 
     private void run(File dir){
         WhisperEngine engine=null;
+        ProcessingTelemetry telemetry=new ProcessingTelemetry(this,p(),dir.getName());
+        String result="Прервано";
         try{
+            telemetry.awaitCool(this::status);
             File model=WhisperModelInstaller.install(this,this::status);
             File[] parts=MagirSessions.audio(dir);
             if(parts.length==0)throw new IllegalStateException("Завершённых аудиофрагментов нет");
             engine=new WhisperEngine(this,model.getAbsolutePath());
             status("Загружаю модель в память телефона…");
+            telemetry.awaitCool(this::status);
             engine.open();
             double offset=0;
             long totalAudioMs=0,totalWorkMs=0;
@@ -258,6 +262,7 @@ public final class MagirWhisperService extends Service {
                 boolean textMissing=!complete.exists()||complete.length()==0;
                 boolean timedMissing=!timed.exists()||timed.length()==0;
                 if(textMissing||timedMissing){
+                    telemetry.awaitCool(this::status);
                     String label="Whisper ("+engine.getThreads()+" потоков): часть "+(i+1)+" из "+parts.length;
                     long partStart=android.os.SystemClock.elapsedRealtime();
                     beginPart(label);
@@ -266,6 +271,8 @@ public final class MagirWhisperService extends Service {
                         if(temp.exists())temp.delete();
                         wav=MagirWavConverter.convert(part,getCacheDir());
                         long converted=android.os.SystemClock.elapsedRealtime();
+                        endPart();
+                        telemetry.awaitCool(this::status);
                         beginPart(label+" · распознавание");
                         engine.transcribe(wav,temp,timedTemp,offset);
                         long recognized=android.os.SystemClock.elapsedRealtime();
@@ -281,6 +288,7 @@ public final class MagirWhisperService extends Service {
                         endPart();
                         rebuild(dir,parts,new File(dir,"transcript_whisper_ru.txt"));
                         long work=android.os.SystemClock.elapsedRealtime()-partStart;
+                        telemetry.part(Math.round(length*1000),work);
                         totalWorkMs+=work;totalAudioMs+=Math.round(length*1000);processed++;
                         String metrics="Потоки: "+engine.getThreads()+" · аудио "+elapsed(Math.round(length*1000))+
                             " · WAV "+elapsed(converted-partStart)+" · Whisper "+elapsed(recognized-converted)+
@@ -299,16 +307,20 @@ public final class MagirWhisperService extends Service {
                 offset+=length;
             }
             rebuild(dir,parts,new File(dir,"transcript_whisper_ru.txt"));
+            result="Готово";
             status("Готово! Точная расшифровка сохранена (TXT)"+
                 (processed>0?" · "+processed+" частей: аудио "+elapsed(totalAudioMs)+
                     ", обработка "+elapsed(totalWorkMs):""));
         }catch(InterruptedException e){
+            result="Остановлено";
             status("Остановлено. Готовые части сохранены, можно продолжить.");
         }catch(Exception e){
+            result="Ошибка";
             status("Ошибка Whisper: "+e.getClass().getSimpleName()+": "+e.getMessage());
         }finally{
             endPart();
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
+            telemetry.close();telemetry.save(result);
             main.post(()->finishCurrent(dir));
         }
     }

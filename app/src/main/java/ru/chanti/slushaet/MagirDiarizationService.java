@@ -166,7 +166,10 @@ public final class MagirDiarizationService extends Service {
         File[] parts=MagirSessions.audio(dir);
         File[] temporary=new File[parts.length];
         File[] finalFiles=new File[parts.length];
+        ProcessingTelemetry telemetry=new ProcessingTelemetry(this,p(),dir.getName());
+        String result="Прервано";
         try{
+            telemetry.awaitCool(this::status);
             stage("Проверка и загрузка моделей голосов");
             final long[] lastProgress={0L};
             SpeakerModelInstaller.Models models=SpeakerModelInstaller.INSTANCE.install(
@@ -181,6 +184,8 @@ public final class MagirDiarizationService extends Service {
                 });
             if(!VoiceProfileStore.ready(this))throw new IllegalStateException("Добавь три образца голосов");
             String[] profileNames=VoiceProfileStore.names(this);
+            SpeakerCheckpoints checkpoints=new SpeakerCheckpoints(this,dir,parts);
+            telemetry.awaitCool(this::status);
             stage("Инициализация нативных моделей Sherpa");
             try(MagirSpeakerDiarizationPipeline pipeline=
                     new MagirSpeakerDiarizationPipeline(models.getSegmentation(),
@@ -198,6 +203,17 @@ public final class MagirDiarizationService extends Service {
                     double length=MagirSpeechDecoder.duration(part);
                     if(length<=0)throw new IllegalStateException("Не читается "+part.getName());
                     final int partNumber=i+1;
+                    long offsetMs=Math.round(offset*1000.0);
+                    String name=MagirFileRules.speakerTurnsForAudio(part.getName());
+                    temporary[i]=checkpoints.file(part);
+                    finalFiles[i]=new File(dir,name);
+                    if(SpeakerCheckpoints.valid(temporary[i],offsetMs)){
+                        offset+=length;
+                        status("Контрольная точка: "+partNumber+" из "+parts.length+" уже сохранена");
+                        continue;
+                    }
+                    telemetry.awaitCool(this::status);
+                    long partStart=android.os.SystemClock.elapsedRealtime();
                     stage("Часть "+partNumber+" из "+parts.length+": преобразование аудио");
                     File wav=MagirWavConverter.convert(part,getCacheDir());
                     try{
@@ -206,15 +222,14 @@ public final class MagirDiarizationService extends Service {
                             return kotlin.Unit.INSTANCE;
                         });
                         stage("Часть "+partNumber+" из "+parts.length+": сохранение разметки");
-                        long offsetMs=Math.round(offset*1000.0);
-                        String name=MagirFileRules.speakerTurnsForAudio(part.getName());
-                        temporary[i]=new File(dir,name+".tmp");
-                        finalFiles[i]=new File(dir,name);
-                        MagirDiarizationFiles.writeSidecar(temporary[i],offsetMs,turns);
+                        File pending=new File(temporary[i].getParentFile(),name+".tmp");
+                        MagirDiarizationFiles.writeSidecar(pending,offsetMs,turns);
+                        MagirSessions.replaceFile(pending,temporary[i]);
+                        telemetry.part(Math.round(length*1000),android.os.SystemClock.elapsedRealtime()-partStart);
                     }finally{if(wav.exists())wav.delete();}
                     offset+=length;
                     status("Голоса обработаны: "+(i+1)+" из "+parts.length+
-                        " · найдено "+pipeline.getSpeakerCount()+" голосов");
+                        " · "+ProcessingTelemetry.current(this));
                 }
             }
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
@@ -223,14 +238,19 @@ public final class MagirDiarizationService extends Service {
             MagirDiarizationFiles.buildTranscript(dir,parts,temporary,transcriptTemp,profileNames);
             for(int i=0;i<temporary.length;i++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException();
-                MagirSessions.replaceFile(temporary[i],finalFiles[i]);
+                File publish=new File(dir,finalFiles[i].getName()+".publish");
+                java.nio.file.Files.copy(temporary[i].toPath(),publish.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                MagirSessions.replaceFile(publish,finalFiles[i]);
             }
             MagirSessions.replaceFile(transcriptTemp,
                 new File(dir,"transcript_diarized_ru.txt"));
+            checkpoints.clear();
+            result="Готово";
             status("Готово! Создана отдельная расшифровка с голосами. Найдено "+
                 readSpeakerCount(temporary.length,finalFiles)+" голосов.");
         }catch(InterruptedException stopped){
-            status("Разделение остановлено. Исходная расшифровка Whisper сохранена; можно повторить.");
+            result="Остановлено";
+            status("Разделение остановлено. Готовые контрольные точки сохранены; можно продолжить.");
         }catch(LinkageError error){
             status("Ошибка подключения нативной библиотеки: "+error.getClass().getSimpleName()+": "+error.getMessage());
         }catch(OutOfMemoryError error){
@@ -238,7 +258,7 @@ public final class MagirDiarizationService extends Service {
         }catch(Exception error){
             status("Ошибка разделения голосов: "+error.getClass().getSimpleName()+": "+error.getMessage());
         }finally{
-            for(File file:temporary)if(file!=null&&file.exists())file.delete();
+            telemetry.close();telemetry.save(result);
             main.post(()->finish());
         }
     }

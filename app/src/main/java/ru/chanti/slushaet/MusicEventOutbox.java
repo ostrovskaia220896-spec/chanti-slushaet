@@ -113,6 +113,22 @@ final class MusicEventOutbox extends SQLiteOpenHelper {
         }
     }
 
+    /** Local export, including accepted rows; ordered by original insertion. */
+    static JSONArray history(Context context,long since,boolean latestSession){
+        JSONArray out=new JSONArray();
+        MusicEventOutbox helper=new MusicEventOutbox(context);
+        try(Cursor cursor=helper.getReadableDatabase().rawQuery(
+            "SELECT payload FROM "+TABLE+" WHERE created_at>=? "+
+            (latestSession?"AND rowid>=COALESCE((SELECT MAX(rowid) FROM "+TABLE+" WHERE payload LIKE '%\"kind\":\"session_start\"%'),0) ":"")+
+            "ORDER BY created_at ASC,rowid ASC",new String[]{String.valueOf(since)})){
+            while(cursor.moveToNext()){
+                try{out.put(new JSONObject(cursor.getString(0)));}
+                catch(Exception e){throw new IllegalStateException("Повреждённая строка музыкального журнала",e);}
+            }
+            return out;
+        }finally{helper.close();}
+    }
+
     static JSONArray pendingBatch(Context context, int requestedLimit) {
         int limit = Math.max(1, Math.min(MAX_BATCH_SIZE, requestedLimit));
         JSONArray result = new JSONArray();
@@ -148,9 +164,7 @@ final class MusicEventOutbox extends SQLiteOpenHelper {
             values.put("accepted_at", now);
             int changed = helper.getWritableDatabase().update(
                 TABLE, values, "event_id=? AND status='pending'", new String[]{eventId});
-            helper.getWritableDatabase().delete(TABLE,
-                "status='bridge_accepted' AND accepted_at<?",
-                new String[]{String.valueOf(now - ACCEPTED_RETENTION_MS)});
+            // Accepted events are also the local listening history; do not age them out.
             return changed > 0;
         } finally {
             helper.close();

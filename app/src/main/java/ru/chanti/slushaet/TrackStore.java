@@ -144,15 +144,28 @@ public final class TrackStore {
             .remove("observed_at").apply();
         add(c,a,"source_lost",ms,"нет данных плеера; это не пауза, дальнейшее прослушивание неизвестно");
     }
-    static synchronized String report(Context c){
+    static synchronized String report(Context c){return report(c,true);}
+    static synchronized String report(Context c,boolean latestSession){
+        ensureOutboxMigration(c);
         JSONArray ev;
-        try{ev=new JSONArray(p(c).getString("events","[]"));}catch(Exception e){ev=new JSONArray();}
+        String warning="";
+        try{
+            if(!p(c).getBoolean("outbox_migrated_v1",false))throw new IllegalStateException("migration");
+            ev=MusicEventOutbox.history(c,p(c).getLong("history_cleared_at",0),latestSession);
+        }catch(Exception e){
+            warning="ВНИМАНИЕ: база недоступна, экспортирована только последняя резервная копия событий.\n";
+            ev=new JSONArray();
+            try{
+                JSONArray backup=new JSONArray(p(c).getString("events","[]"));
+                for(int i=backup.length()-1;i>=0;i--)ev.put(backup.get(i));
+            }catch(Exception ignored){}
+        }
         if(ev.length()==0)return "Песен пока нет.";
-        StringBuilder s=new StringBuilder("Музыкальный дневник для обсуждения с Чанти.\n");
+        StringBuilder s=new StringBuilder("Музыкальный дневник для обсуждения с Чанти.\n").append(warning);
         s.append("Короткое прослушивание не обязательно означает, что песня не понравилась. ");
         s.append("Лайк подтверждается только если Яндекс Музыка передаёт рейтинг.\n\n");
         DateFormat fmt=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT);
-        for(int i=ev.length()-1;i>=0;i--){
+        for(int i=0;i<ev.length();i++){
             JSONObject e=ev.optJSONObject(i);if(e==null)continue;
             String kind=e.optString("kind"),label;
             switch(kind){
@@ -231,5 +244,5 @@ public final class TrackStore {
             android.util.Log.e("TrackStore","Could not migrate old music events",error);
         }
     }
-    static synchronized void clear(Context c){p(c).edit().remove("events").apply();}
+    static synchronized void clear(Context c){p(c).edit().remove("events").putLong("history_cleared_at",System.currentTimeMillis()).apply();}
 }

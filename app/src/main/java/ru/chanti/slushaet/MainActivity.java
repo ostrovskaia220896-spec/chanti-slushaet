@@ -41,12 +41,12 @@ public final class MainActivity extends Activity {
     private static final int WHITE=Color.rgb(245,240,251),SUB=Color.rgb(193,183,209);
     private static final int ACCENT=Color.rgb(190,157,255);
     private static final int MIC_REQUEST=1801,ZIP_REQUEST=1802,TEXT_REQUEST=1803,MODEL_IMPORT_REQUEST=1804,
-        ZIP_IMPORT_REQUEST=1805,TXT_IMPORT_REQUEST=1806,DIARIZED_TEXT_REQUEST=1807,VOICE_PROFILE_REQUEST=1810;
+        ZIP_IMPORT_REQUEST=1805,TXT_IMPORT_REQUEST=1806,DIARIZED_TEXT_REQUEST=1807,VOICE_PROFILE_REQUEST=1810,DIARY_EXPORT_REQUEST=1814;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private TextView musicTitle,musicArtist,musicStatus,listenerStatus,videoStatus;
     private TextView magirState,asrState,selectedState,diarizationState,voiceProfileState;
     private boolean profileImporting=false;
-    private TextView speedState;
+    private TextView speedState,thermalState,voiceTimingState;
     private Button speedMode;
     private Button listen,record,transcribe,diarize,zip,txt,speakerTxt,chooser;
     private File pendingExportSession;
@@ -119,13 +119,14 @@ public final class MainActivity extends Activity {
         musicTitle=text("",22,ACCENT,true);music.addView(musicTitle,space(18));
         musicArtist=text("",16,WHITE,false);music.addView(musicArtist,space(4));
         musicStatus=text("",13,SUB,false);music.addView(musicStatus,space(7));
-        music.addView(button("📋 Скопировать журнал для нашего чата",false,v->copyDiary()),space(12));
+        music.addView(button("📋 Скопировать последний сеанс для нашего чата",false,v->copyDiary()),space(12));
+        music.addView(button("📄 Сохранить всю музыкальную историю TXT",false,v->saveMusicHistory()),space(8));
         music.addView(text("События сохраняются в локальной очереди на телефоне. " +
             "Прямая доставка в существующий чат ещё подключается.",12,SUB,false),space(9));
 
         LinearLayout video=card(root);
         video.addView(text("📺 ВИДЕО · проверка медиаданных",18,WHITE,true));
-        video.addView(text("YouTube, Кинопоиск, Иви — если плеер публикует название. " +
+        video.addView(text("YouTube, Кинопоиск, Иви, VK Видео — если плеер публикует название. " +
             "Само видео приложение не видит.",13,SUB,false),space(7));
         videoStatus=text("",14,ACCENT,false);video.addView(videoStatus,space(10));
 
@@ -148,6 +149,8 @@ public final class MainActivity extends Activity {
         speedMode=button("⚡ Скорость Whisper",false,v->chooseSpeedMode());
         magir.addView(speedMode,space(8));
         speedState=text("",12,SUB,false);magir.addView(speedState,space(6));
+        thermalState=text("",12,SUB,false);magir.addView(thermalState,space(6));
+        voiceTimingState=text("",12,SUB,false);magir.addView(voiceTimingState,space(6));
         magir.addView(button("⚙ Не удалось скачать модель? Исправить",false,
             v->showModelRecovery()),space(8));
         asrState=text("",13,SUB,false);magir.addView(asrState,space(7));
@@ -200,6 +203,10 @@ public final class MainActivity extends Activity {
         String msg="Чанти, это мой музыкальный дневник. Музыка обсуждается В ЭТОМ чате. " +
             "Быстрое переключение не равно дизлайку. Не выдумывай слова песен.\n\n" +
             TrackStore.report(this)+"\n"+VideoStore.report(this);
+        if(msg.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>200000){
+            Toast.makeText(this,"Большой журнал — сохраняю историю в TXT вместо буфера обмена",Toast.LENGTH_LONG).show();
+            saveMusicHistory();return;
+        }
         ClipboardManager cb=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
         if(cb!=null)cb.setPrimaryClip(ClipData.newPlainText("Дневник для Чанти",msg));
         new AlertDialog.Builder(this).setTitle("Скопировано ❤️")
@@ -207,6 +214,11 @@ public final class MainActivity extends Activity {
                 "именно сюда пока не поддерживается.")
             .setPositiveButton("Открыть ChatGPT",(d,w)->openChat())
             .setNegativeButton("Закрыть",null).show();
+    }
+    private void saveMusicHistory(){
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"Chanti_music_history.txt");
+        startActivityForResult(i,DIARY_EXPORT_REQUEST);
     }
     private void openChat(){
         Intent i=getPackageManager().getLaunchIntentForPackage("com.openai.chatgpt");
@@ -550,6 +562,17 @@ public final class MainActivity extends Activity {
             if(req==TXT_IMPORT_REQUEST)pendingTextImportSession=null;
             return;
         }
+        if(req==DIARY_EXPORT_REQUEST){
+            final Uri location=data.getData();
+            new Thread(()->{
+                try(OutputStream out=getContentResolver().openOutputStream(location)){
+                    if(out==null)throw new java.io.IOException("Файл недоступен");
+                    out.write((TrackStore.report(this,false)+"\n"+VideoStore.report(this)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.flush();
+                    handler.post(()->Toast.makeText(this,"История сохранена",Toast.LENGTH_LONG).show());
+                }catch(Exception ex){handler.post(()->Toast.makeText(this,"Ошибка экспорта: "+ex.getMessage(),Toast.LENGTH_LONG).show());}
+            },"DiaryExport").start();return;
+        }
         if(req>=VOICE_PROFILE_REQUEST&&req<VOICE_PROFILE_REQUEST+3){
             importVoiceProfile(req-VOICE_PROFILE_REQUEST,data.getData());return;
         }
@@ -658,6 +681,11 @@ public final class MainActivity extends Activity {
             .getInt("whisper_threads",6)+" потоков");
         speedState.setText(dir==null?"":getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
             .getString("speed_for_"+dir.getName(),"Замеры появятся после обработки нового фрагмента."));
+        thermalState.setText(ProcessingTelemetry.current(this)+" · автоматическое охлаждение между фрагментами"+
+            (dir==null?"":"\n"+getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
+                .getString("telemetry_for_"+dir.getName(),"")));
+        voiceTimingState.setText(dir==null?"":getSharedPreferences(MagirDiarizationService.PREF,MODE_PRIVATE)
+            .getString("telemetry_for_"+dir.getName(),""));
         boolean has=MagirSessions.audio(dir).length>0;
         chooser.setText("📂 Выбрать запись ("+MagirSessions.all(this).length+")");
         selectedState.setText(dir==null?"Записей пока нет":MagirSessions.label(dir));
