@@ -31,33 +31,54 @@ class WhisperEngine(private val ctx: Context, private val path: String) : AutoCl
         )
         val spans = JSONArray()
         val untimed = JSONArray()
+        val untimedFlags = JSONArray()
+        val candidates = result.segments.filter { it.text.isNotBlank() }
+        val repeated = WhisperRepetitionGuard.detect(candidates.map {
+            WhisperRepetitionGuard.Segment(it.startMs.toLong(), it.endMs.toLong(), it.text)
+        })
+        var candidateIndex = 0
         FileWriter(target, false).use { file ->
-            if (result.segments.isEmpty()) {
+            if (candidates.isEmpty()) {
                 if (result.text.isNotBlank()) {
                     file.write(format(offsetSeconds, result.text))
                     untimed.put(result.text)
+                    val flags = JSONArray()
+                    if (WhisperRepetitionGuard.hasInternalLoop(result.text))
+                        flags.put(WhisperRepetitionGuard.FLAG_REPETITION_LOOP)
+                    untimedFlags.put(flags)
                 }
             } else {
-                for (segment in result.segments) {
-                    if (segment.text.isBlank()) continue
+                for (segment in candidates) {
                     val sec = offsetSeconds + (segment.startMs / 1000.0)
                     file.write(format(sec, segment.text))
                     val start = segment.startMs.toLong()
                     val end = segment.endMs.toLong()
                     if (start >= 0 && end > start) {
-                        spans.put(JSONObject().put("startMs", start).put("endMs", end)
-                            .put("text", segment.text))
+                        val item = JSONObject().put("startMs", start).put("endMs", end)
+                            .put("text", segment.text)
+                        if (repeated[candidateIndex])
+                            item.put("qualityFlags", JSONArray().put(
+                                WhisperRepetitionGuard.FLAG_REPETITION_LOOP
+                            ))
+                        spans.put(item)
                     } else {
                         untimed.put(segment.text)
+                        val flags = JSONArray()
+                        if (WhisperRepetitionGuard.hasInternalLoop(segment.text))
+                            flags.put(WhisperRepetitionGuard.FLAG_REPETITION_LOOP)
+                        untimedFlags.put(flags)
                     }
+                    candidateIndex++
                 }
             }
         }
-        // Local times are relative to the audio part; offset is the accumulated
-        // duration of finalized parts, not wall-clock recording time.
+        // The source TXT is deliberately kept verbatim. Quality flags are metadata only.
+        // Local times are relative to the audio part; offset is accumulated session audio time.
         val data = JSONObject().put("schema", 1)
             .put("offsetMs", Math.round(offsetSeconds * 1000.0))
             .put("segments", spans).put("untimedText", untimed)
+            .put("untimedQualityFlags", untimedFlags)
+            .put("suspectedRepetitionSegments", repeated.count { it })
         FileOutputStream(timedTarget, false).use {
             it.write(data.toString().toByteArray(Charsets.UTF_8))
             it.fd.sync()

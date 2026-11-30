@@ -235,7 +235,7 @@ public final class MagirDiarizationService extends Service {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             stage("Сборка итогового текста с голосами");
             File transcriptTemp=new File(dir,"transcript_diarized_ru.build");
-            MagirDiarizationFiles.buildTranscript(dir,parts,temporary,transcriptTemp,profileNames);
+            int suspiciousWhisperSegments=MagirDiarizationFiles.buildTranscript(dir,parts,temporary,transcriptTemp,profileNames);
             for(int i=0;i<temporary.length;i++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException();
                 File publish=new File(dir,finalFiles[i].getName()+".publish");
@@ -247,7 +247,8 @@ public final class MagirDiarizationService extends Service {
             checkpoints.clear();
             result="Готово";
             status("Готово! Создана отдельная расшифровка с голосами. Найдено "+
-                readSpeakerCount(temporary.length,finalFiles)+" голосов.");
+                readSpeakerCount(temporary.length,finalFiles)+" голосов."+
+                (suspiciousWhisperSegments>0?" · проверить повторяющийся текст: "+suspiciousWhisperSegments+" фрагм.":""));
         }catch(InterruptedException stopped){
             result="Остановлено";
             status("Разделение остановлено. Готовые контрольные точки сохранены; можно продолжить.");

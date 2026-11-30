@@ -41,15 +41,17 @@ final class MagirDiarizationFiles {
         }
     }
 
-    static void buildTranscript(File dir,File[] parts,File[] speakerFiles,
+    static int buildTranscript(File dir,File[] parts,File[] speakerFiles,
             File destination,String[] names)throws Exception{
         if(parts.length!=speakerFiles.length)throw new IllegalArgumentException("Part count mismatch");
         File temporary=new File(destination.getParentFile(),destination.getName()+".tmp");
+        int suspiciousCount=0;
         try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(
                 new FileOutputStream(temporary,false),StandardCharsets.UTF_8))){
             out.write("МИРЫ МАГИРА — черновая расшифровка с автоматическим разделением голосов\n");
             out.write("Имена определены автоматически по трём локальным образцам и требуют проверки.\n");
-            out.write("Неопределённые и перекрывающиеся реплики отмечены отдельно. Исходный текст Whisper не изменён.\n\n");
+            out.write("Неопределённые и перекрывающиеся реплики отмечены отдельно. Исходный текст Whisper не изменён.\n");
+            out.write("Подозрительные повторы Whisper помечены как «ПРОВЕРИТЬ»; таким фрагментам голос не назначается.\n\n");
             for(int p=0;p<parts.length;p++){
                 File whisperFile=new File(dir,MagirFileRules.segmentsForAudio(parts[p].getName()));
                 if(!whisperFile.isFile()||whisperFile.length()==0)
@@ -76,7 +78,21 @@ final class MagirDiarizationFiles {
                     }
                 }
                 JSONArray textSegments=whisper.optJSONArray("segments");
+                boolean[] detected=new boolean[textSegments==null?0:textSegments.length()];
                 if(textSegments!=null){
+                    List<WhisperRepetitionGuard.Segment> candidates=new ArrayList<>();
+                    List<Integer> candidateIndices=new ArrayList<>();
+                    for(int i=0;i<textSegments.length();i++){
+                        JSONObject item=textSegments.optJSONObject(i);
+                        if(item==null)continue;
+                        String text=item.optString("text","").trim();
+                        if(text.isEmpty())continue;
+                        candidates.add(new WhisperRepetitionGuard.Segment(
+                            item.optLong("startMs",-1L),item.optLong("endMs",-1L),text));
+                        candidateIndices.add(i);
+                    }
+                    boolean[] repetition=WhisperRepetitionGuard.detect(candidates);
+                    for(int i=0;i<repetition.length;i++)detected[candidateIndices.get(i)]=repetition[i];
                     for(int i=0;i<textSegments.length();i++){
                         JSONObject item=textSegments.optJSONObject(i);
                         if(item==null)continue;
@@ -84,36 +100,68 @@ final class MagirDiarizationFiles {
                         if(text.isEmpty())continue;
                         long start=item.optLong("startMs",-1L);
                         long end=item.optLong("endMs",-1L);
+                        boolean suspicious=detected[i]||hasRepetitionFlag(item);
                         String speaker="unknown";
-                        if(start>=0&&end>start)
+                        if(!suspicious&&start>=0&&end>start)
                             speaker=SpeakerAlignment.assign(
                                 whisperOffset+start,whisperOffset+end,turns);
                         // Whisper sometimes emits two dialogue turns in one segment.
                         // Without word timestamps, mark the ambiguity rather than invent a split.
-                        if(text.matches("(?s)^\\s*[-—–].*\\s[-—–]\\s+.+")&&!"unknown".equals(speaker))
+                        if(!suspicious&&text.matches("(?s)^\\s*[-—–].*\\s[-—–]\\s+.+")&&!"unknown".equals(speaker))
                             speaker="multiple";
                         String time=start>=0?clock(whisperOffset+start):"время не определено";
-                        out.write("["+time+"] ["+label(speaker,names)+"] "+text);
+                        if(suspicious){
+                            suspiciousCount++;
+                            out.write("["+time+"] [ПРОВЕРИТЬ: возможное зацикливание Whisper; голос не назначен] "+text);
+                        }else{
+                            out.write("["+time+"] ["+label(speaker,names)+"] "+text);
+                        }
                         out.newLine();
                     }
                 }
                 JSONArray untimed=whisper.optJSONArray("untimedText");
+                JSONArray untimedFlags=whisper.optJSONArray("untimedQualityFlags");
                 if(untimed!=null){
                     for(int i=0;i<untimed.length();i++){
                         String text=untimed.optString(i,"").trim();
                         if(!text.isEmpty()){
-                            out.write("[время не определено] [Голос не определён] "+text);
+                            boolean flagged=WhisperRepetitionGuard.hasInternalLoop(text);
+                            if(untimedFlags!=null&&i<untimedFlags.length()){
+                                JSONArray flags=untimedFlags.optJSONArray(i);
+                                if(flags!=null){
+                                    for(int f=0;f<flags.length();f++)
+                                        if(WhisperRepetitionGuard.FLAG_REPETITION_LOOP.equals(flags.optString(f)))
+                                            flagged=true;
+                                }
+                            }
+                            if(flagged){
+                                suspiciousCount++;
+                                out.write("[время не определено] [ПРОВЕРИТЬ: возможное зацикливание Whisper; голос не назначен] "+text);
+                            }else{
+                                out.write("[время не определено] [Голос не определён] "+text);
+                            }
                             out.newLine();
                         }
                     }
                 }
                 out.newLine();
             }
+            out.write("Контроль качества: обнаружено подозрительных фрагментов Whisper — "+suspiciousCount+". ");
+            out.write("Это предупреждение, а не автоматическое удаление текста: проверь исходное аудио.\n");
         }catch(Exception error){
             temporary.delete();
             throw error;
         }
         MagirSessions.replaceFile(temporary,destination);
+        return suspiciousCount;
+    }
+
+    private static boolean hasRepetitionFlag(JSONObject item){
+        JSONArray flags=item.optJSONArray("qualityFlags");
+        if(flags==null)return false;
+        for(int i=0;i<flags.length();i++)
+            if(WhisperRepetitionGuard.FLAG_REPETITION_LOOP.equals(flags.optString(i)))return true;
+        return false;
     }
 
     private static String read(File file)throws Exception{

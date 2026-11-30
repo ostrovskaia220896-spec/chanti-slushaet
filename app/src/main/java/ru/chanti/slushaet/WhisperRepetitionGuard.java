@@ -1,0 +1,105 @@
+package ru.chanti.slushaet;
+
+import java.text.Normalizer;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Conservative Whisper loop detector. It never edits or deletes recognized text;
+ * it only marks suspicious repetition so downstream speaker attribution can abstain.
+ */
+final class WhisperRepetitionGuard {
+    static final String FLAG_REPETITION_LOOP = "repetition_loop_suspected";
+    private static final int MIN_REPEATED_SEGMENTS = 4;
+    private static final long MIN_REPEATED_SPAN_MS = 15_000L;
+    private static final long MAX_GAP_MS = 2_500L;
+
+    static final class Segment {
+        final long startMs;
+        final long endMs;
+        final String text;
+
+        Segment(long startMs, long endMs, String text) {
+            this.startMs = startMs;
+            this.endMs = endMs;
+            this.text = text == null ? "" : text;
+        }
+    }
+
+    static boolean[] detect(List<Segment> segments) {
+        boolean[] flagged = new boolean[segments == null ? 0 : segments.size()];
+        if (segments == null || segments.isEmpty()) return flagged;
+
+        for (int i = 0; i < segments.size(); i++) {
+            if (hasInternalLoop(segments.get(i).text)) flagged[i] = true;
+        }
+
+        int start = 0;
+        while (start < segments.size()) {
+            String phrase = normalize(segments.get(start).text);
+            if (wordCount(phrase) < 3) {
+                start++;
+                continue;
+            }
+            int end = start + 1;
+            while (end < segments.size()) {
+                Segment previous = segments.get(end - 1);
+                Segment current = segments.get(end);
+                if (!phrase.equals(normalize(current.text))) break;
+                if (previous.endMs >= 0 && current.startMs >= 0
+                        && current.startMs - previous.endMs > MAX_GAP_MS) break;
+                end++;
+            }
+            if (end - start >= MIN_REPEATED_SEGMENTS) {
+                Segment first = segments.get(start);
+                Segment last = segments.get(end - 1);
+                long span = last.endMs - first.startMs;
+                if (first.startMs >= 0 && last.endMs > first.startMs
+                        && span >= MIN_REPEATED_SPAN_MS) {
+                    for (int i = start; i < end; i++) flagged[i] = true;
+                }
+            }
+            start = end > start + 1 ? end : start + 1;
+        }
+        return flagged;
+    }
+
+    static boolean hasInternalLoop(String text) {
+        String normalized = normalize(text);
+        if (normalized.isEmpty()) return false;
+        String[] words = normalized.split(" ");
+        if (words.length < 12) return false;
+        int maxPhraseLength = Math.min(10, words.length / 4);
+        for (int phraseLength = 3; phraseLength <= maxPhraseLength; phraseLength++) {
+            for (int start = 0; start + phraseLength * 4 <= words.length; start++) {
+                int repetitions = 1;
+                while (start + (repetitions + 1) * phraseLength <= words.length
+                        && sameBlock(words, start, start + repetitions * phraseLength, phraseLength)) {
+                    repetitions++;
+                }
+                if (repetitions >= 4) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean sameBlock(String[] words, int left, int right, int length) {
+        for (int i = 0; i < length; i++) {
+            if (!words[left + i].equals(words[right + i])) return false;
+        }
+        return true;
+    }
+
+    private static int wordCount(String normalized) {
+        return normalized.isEmpty() ? 0 : normalized.split(" ").length;
+    }
+
+    private static String normalize(String text) {
+        if (text == null || text.trim().isEmpty()) return "";
+        String value = Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replace('ё', 'е');
+        return value.replaceAll("[^\\p{L}\\p{N}]+", " ").trim().replaceAll("\\s+", " ");
+    }
+
+    private WhisperRepetitionGuard() {}
+}
