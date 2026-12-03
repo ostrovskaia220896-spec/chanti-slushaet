@@ -121,12 +121,17 @@ class WhisperEngine(private val ctx: Context, private val path: String) : AutoCl
                 }
                 val retry = Pass(combined.sortedBy { it.startMs }, combined.joinToString(" ") { it.text })
                 retryDiagnostic = retry
-                // Never replace a suspicious first pass with an empty/looping pass.
-                // Preserve both alternatives in the sidecar for comparison.
-                if (retry.segments.isNotEmpty() && !suspicious(retry)) {
-                    selected = retry
-                    retryState = "recovered_candidate"
+                // Retain original speech outside suspect time ranges. If a
+                // retry lacks adequate speech coverage, keep the warning.
+                if (original.segments.isNotEmpty()) {
+                    val merged = WhisperRepetitionGuard.mergeRetry(original.segments, retry.segments)
+                    if (merged != original.segments) {
+                        selected = Pass(merged, merged.joinToString(" ") { it.text })
+                        retryState = if (suspicious(selected)) "partial_candidate" else "recovered_candidate"
+                    }
                 }
+                // An untimed first pass cannot be safely aligned. Keep it
+                // flagged and retain the alternative in diagnostic metadata.
             } catch (e: InterruptedException) {
                 throw e
             } catch (e: CancellationException) {

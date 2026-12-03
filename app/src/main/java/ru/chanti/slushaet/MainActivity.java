@@ -356,8 +356,8 @@ public final class MainActivity extends Activity {
     }
     private void chooseSpeedMode(){
         int current=getSharedPreferences("magir_performance",MODE_PRIVATE).getInt("whisper_threads",6);
-        new AlertDialog.Builder(this).setTitle("Скорость Whisper")
-            .setSingleChoiceItems(new String[]{"4 потока — прежний режим","6 потоков — ускоренный (тест)"},current==4?0:1,(d,which)->{
+        new AlertDialog.Builder(this).setTitle("Максимум потоков Whisper (авто)")
+            .setSingleChoiceItems(new String[]{"До 4 потоков — экономный режим","До 6 потоков — максимум"},current==4?0:1,(d,which)->{
                 getSharedPreferences("magir_performance",MODE_PRIVATE).edit()
                     .putInt("whisper_threads",which==0?4:6).apply();
                 d.dismiss();update();
@@ -677,8 +677,8 @@ public final class MainActivity extends Activity {
                 "status_for_"+selectedForStatus.getName(),"Ещё не расшифровывали эту запись");
         asrState.setText(MagirSessions.fullyTranscribed(selectedForStatus)&&MagirSessions.fullyTimed(selectedForStatus)?"Расшифровка и временные отметки сохранены.":asrText);
         File dir=sessionDir();
-        speedMode.setText("⚡ Whisper: "+getSharedPreferences("magir_performance",MODE_PRIVATE)
-            .getInt("whisper_threads",6)+" потоков");
+        speedMode.setText("⚡ Whisper: до "+getSharedPreferences("magir_performance",MODE_PRIVATE)
+            .getInt("whisper_threads",6)+" потоков (авто)");
         speedState.setText(dir==null?"":getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
             .getString("speed_for_"+dir.getName(),"Замеры появятся после обработки нового фрагмента."));
         thermalState.setText(ProcessingTelemetry.current(this)+" · автоматическое охлаждение между фрагментами"+

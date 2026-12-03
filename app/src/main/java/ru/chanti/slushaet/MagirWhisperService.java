@@ -163,6 +163,10 @@ public final class MagirWhisperService extends Service {
             if(!running)stopSelf(startId);
             return START_NOT_STICKY;
         }
+        if(MagirDiarizationService.isBusy(this)){
+            setSessionStatus(name,"Сначала заверши разделение голосов — одновременные вычисления перегревают телефон.");
+            stopSelf(startId);return START_NOT_STICKY;
+        }
         try{
             ensureForeground("Добавляю запись в очередь…");
             ArrayList<String> queue=readQueue(this);
@@ -284,6 +288,8 @@ public final class MagirWhisperService extends Service {
                         long converted=android.os.SystemClock.elapsedRealtime();
                         endPart();
                         telemetry.awaitCool(this::status);
+                        final long recognitionCoolingBefore=telemetry.coolingElapsed();
+                        final long recognitionStarted=android.os.SystemClock.elapsedRealtime();
                         final String[] inferenceStage={"распознавание"};
                         activeEngine.transcribe(wav,temp,timedTemp,offset,()->{
                             endPart();
@@ -309,7 +315,7 @@ public final class MagirWhisperService extends Service {
                         telemetry.part(Math.round(length*1000),work);
                         totalWorkMs+=work;totalAudioMs+=Math.round(length*1000);processed++;
                         String metrics="Потоки: "+engine.getThreads()+" · аудио "+elapsed(Math.round(length*1000))+
-                            " · WAV "+elapsed(converted-partStart)+" · Whisper "+elapsed(recognized-converted)+
+                            " · WAV "+elapsed(converted-partStart)+" · Whisper "+elapsed(Math.max(0,recognized-recognitionStarted-(telemetry.coolingElapsed()-recognitionCoolingBefore)))+
                             " · всего "+elapsed(work);
                         p().edit().putString("speed_for_"+dir.getName(),metrics).apply();
                         status("Сохранено: часть "+(i+1)+" из "+parts.length+" · "+metrics);

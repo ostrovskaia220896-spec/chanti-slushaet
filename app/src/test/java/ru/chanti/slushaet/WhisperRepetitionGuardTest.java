@@ -52,6 +52,27 @@ public final class WhisperRepetitionGuardTest {
         assertFalse(WhisperRepetitionGuard.hasInternalLoop("Не знаю не знаю не знаю"));
     }
 
+    @Test public void repairKeepsCleanOriginalAndReplacesOnlyCoveredSuspiciousInterval(){
+        List<WhisperRepetitionGuard.Segment> original=new ArrayList<>();
+        WhisperRepetitionGuard.Segment before=new WhisperRepetitionGuard.Segment(0,3000,"Начинаем игру.");
+        WhisperRepetitionGuard.Segment after=new WhisperRepetitionGuard.Segment(45000,48000,"Продолжаем игру.");
+        original.add(before);
+        for(int i=0;i<6;i++)original.add(new WhisperRepetitionGuard.Segment(4000+i*6000L,9500+i*6000L,"Душа в нём остаётся."));
+        original.add(after);
+        List<WhisperRepetitionGuard.Segment> retry=List.of(
+            new WhisperRepetitionGuard.Segment(0,3000,"Другая версия начала."),
+            new WhisperRepetitionGuard.Segment(5000,18000,"Настоящий разговор начался."),
+            new WhisperRepetitionGuard.Segment(19000,38000,"Говорим про следующий ход."),
+            new WhisperRepetitionGuard.Segment(45000,48000,"Другая версия окончания."));
+        List<WhisperRepetitionGuard.Segment> fixed=WhisperRepetitionGuard.mergeRetry(original,retry);
+        assertEquals(4,fixed.size());
+        assertSame(before,fixed.get(0));
+        assertSame(after,fixed.get(3));
+        assertSame(retry.get(1),fixed.get(1));
+        assertEquals(original,WhisperRepetitionGuard.mergeRetry(original,List.of(
+            new WhisperRepetitionGuard.Segment(5000,6000,"Слишком мало речи."))));
+    }
+
     @Test public void normalizesPunctuationAndYo() {
         assertTrue(WhisperRepetitionGuard.hasInternalLoop(
             "Душа в нём остаётся! Душа в нем остается? " +

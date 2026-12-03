@@ -151,6 +151,10 @@ public final class MagirDiarizationService extends Service {
                 "Сначала обнови временные отметки Whisper для этой записи.").apply();
             stopSelf(startId);return START_NOT_STICKY;
         }
+        if(MagirWhisperService.isBusy(this)){
+            p().edit().putString("status_for_"+name,"Сначала заверши обработку Whisper — одновременные вычисления перегревают телефон.").apply();
+            stopSelf(startId);return START_NOT_STICKY;
+        }
         try{
             foreground("Готовлю модели разделения голосов…");
             running=true;processRunning=true;runningSession=name;
@@ -223,10 +227,15 @@ public final class MagirDiarizationService extends Service {
                     }
                     telemetry.awaitCool(this::status);
                     long partStart=android.os.SystemClock.elapsedRealtime();
+                    final long coolingBefore=telemetry.coolingElapsed();
                     stage("Часть "+partNumber+" из "+parts.length+": преобразование аудио");
                     File wav=MagirWavConverter.convert(part,getCacheDir());
                     try{
                         List<DetectedSpeakerTurn> turns=pipeline.processPart(wav,phase->{
+                            // Native stages may take minutes. Cool at every
+                            // safe boundary; an interrupt must escape the callback.
+                            try{telemetry.awaitCool(this::status);}
+                            catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new java.util.concurrent.CancellationException("Остановлено");}
                             stage("Часть "+partNumber+" из "+parts.length+": "+phase);
                             return kotlin.Unit.INSTANCE;
                         });
@@ -235,7 +244,7 @@ public final class MagirDiarizationService extends Service {
                         File pending=new File(temporary[i].getParentFile(),name+".tmp");
                         MagirDiarizationFiles.writeSidecar(pending,offsetMs,turns);
                         MagirSessions.replaceFile(pending,temporary[i]);
-                        telemetry.part(Math.round(length*1000),android.os.SystemClock.elapsedRealtime()-partStart);
+                        telemetry.part(Math.round(length*1000),Math.max(0,android.os.SystemClock.elapsedRealtime()-partStart-(telemetry.coolingElapsed()-coolingBefore)));
                     }finally{if(wav.exists())wav.delete();}
                     offset+=length;
                     status("Голоса обработаны: "+(i+1)+" из "+parts.length+
@@ -259,7 +268,7 @@ public final class MagirDiarizationService extends Service {
             status("Готово! Создана отдельная расшифровка с голосами. Найдено "+
                 readSpeakerCount(temporary.length,finalFiles)+" голосов."+
                 (suspiciousWhisperSegments>0?" · проверить повторяющийся текст: "+suspiciousWhisperSegments+" фрагм.":""));
-        }catch(InterruptedException stopped){
+        }catch(InterruptedException|java.util.concurrent.CancellationException stopped){
             result="Остановлено";
             status("Разделение остановлено. Готовые контрольные точки сохранены; можно продолжить.");
         }catch(LinkageError error){

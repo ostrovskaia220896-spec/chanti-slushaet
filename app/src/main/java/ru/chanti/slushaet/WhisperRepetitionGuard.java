@@ -2,6 +2,8 @@ package ru.chanti.slushaet;
 
 import java.text.Normalizer;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Locale;
 
 /**
@@ -63,6 +65,60 @@ final class WhisperRepetitionGuard {
             start = end > start + 1 ? end : start + 1;
         }
         return flagged;
+    }
+
+    /**
+     * Replace only flagged intervals with a non-looping alternative that covers
+     * a substantial portion of that interval. Keep every unflagged original
+     * segment verbatim. Missing/ambiguous replacement audio stays flagged.
+     */
+    static List<Segment> mergeRetry(List<Segment> original,List<Segment> retry){
+        boolean[] suspect=detect(original);
+        boolean[] retryFlags=detect(retry);
+        List<Segment> out=new ArrayList<>();
+        int i=0;
+        while(i<original.size()){
+            if(!suspect[i]){out.add(original.get(i++));continue;}
+            int first=i;
+            long from=original.get(i).startMs,to=original.get(i).endMs;
+            i++;
+            while(i<original.size()&&suspect[i]&&original.get(i).startMs>=0
+                    &&original.get(i).startMs<=to+MAX_GAP_MS){
+                to=Math.max(to,original.get(i).endMs);i++;
+            }
+            List<Segment> candidate=new ArrayList<>();
+            if(from>=0&&to>from){
+                for(int j=0;j<retry.size();j++){
+                    Segment part=retry.get(j);
+                    if(retryFlags[j]||part.startMs<from||part.endMs>to
+                            ||part.endMs<=part.startMs||normalize(part.text).isEmpty())continue;
+                    boolean overlapsClean=false;
+                    for(int k=0;k<original.size();k++){
+                        Segment clean=original.get(k);
+                        if(!suspect[k]&&clean.startMs<part.endMs&&clean.endMs>part.startMs){
+                            overlapsClean=true;break;
+                        }
+                    }
+                    if(!overlapsClean)candidate.add(part);
+                }
+            }
+            candidate.sort(Comparator.comparingLong(x->x.startMs));
+            long covered=0,last=from;
+            for(Segment part:candidate){
+                covered+=Math.max(0,part.endMs-Math.max(last,part.startMs));
+                last=Math.max(last,part.endMs);
+            }
+            if(!candidate.isEmpty()&&covered>=Math.max(1000L,(to-from)/2)){
+                out.addAll(candidate);
+            }else{
+                out.addAll(original.subList(first,i));
+            }
+        }
+        // A join must not create another long repetition across the boundaries.
+        boolean[] after=detect(out);
+        for(int k=0;k<out.size();k++)
+            if(after[k]&&!original.contains(out.get(k)))return new ArrayList<>(original);
+        return out;
     }
 
     static boolean hasInternalLoop(String text) {
