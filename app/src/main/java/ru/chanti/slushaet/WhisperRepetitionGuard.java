@@ -37,7 +37,8 @@ final class WhisperRepetitionGuard {
         int start = 0;
         while (start < segments.size()) {
             String phrase = normalize(segments.get(start).text);
-            if (wordCount(phrase) < 3) {
+            int words=wordCount(phrase);
+            if (words < 2) {
                 start++;
                 continue;
             }
@@ -50,12 +51,12 @@ final class WhisperRepetitionGuard {
                         && current.startMs - previous.endMs > MAX_GAP_MS) break;
                 end++;
             }
-            if (end - start >= MIN_REPEATED_SEGMENTS) {
+            if (end - start >= (words==2?8:MIN_REPEATED_SEGMENTS)) {
                 Segment first = segments.get(start);
                 Segment last = segments.get(end - 1);
                 long span = last.endMs - first.startMs;
                 if (first.startMs >= 0 && last.endMs > first.startMs
-                        && span >= MIN_REPEATED_SPAN_MS) {
+                        && span >= (words==2?30_000L:MIN_REPEATED_SPAN_MS)) {
                     for (int i = start; i < end; i++) flagged[i] = true;
                 }
             }
@@ -70,14 +71,15 @@ final class WhisperRepetitionGuard {
         String[] words = normalized.split(" ");
         if (words.length < 12) return false;
         int maxPhraseLength = Math.min(10, words.length / 4);
-        for (int phraseLength = 3; phraseLength <= maxPhraseLength; phraseLength++) {
-            for (int start = 0; start + phraseLength * 4 <= words.length; start++) {
+        for (int phraseLength = 2; phraseLength <= maxPhraseLength; phraseLength++) {
+            int minimum=phraseLength==2?8:4;
+            for (int start = 0; start + phraseLength * minimum <= words.length; start++) {
                 int repetitions = 1;
                 while (start + (repetitions + 1) * phraseLength <= words.length
                         && sameBlock(words, start, start + repetitions * phraseLength, phraseLength)) {
                     repetitions++;
                 }
-                if (repetitions >= 4) return true;
+                if (repetitions >= minimum) return true;
             }
         }
         return false;

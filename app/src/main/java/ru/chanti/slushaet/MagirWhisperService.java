@@ -35,6 +35,7 @@ public final class MagirWhisperService extends Service {
     private static final int ID=108;
     private static volatile boolean processRunning=false;
     private volatile boolean running=false;
+    private volatile boolean timedOut=false;
     private String runningSession="";
     private Thread worker;
     private PowerManager.WakeLock wake;
@@ -92,8 +93,13 @@ public final class MagirWhisperService extends Service {
             String stale=s.getString("active_session","");
             SharedPreferences.Editor edit=s.edit().putBoolean("running",false)
                 .remove("active_session");
-            if(!stale.isEmpty())edit.putString("status_for_"+stale,
-                "Обработка прервана системой. Готовые части сохранены — можно продолжить.");
+            if(!stale.isEmpty()){
+                edit.putString("status_for_"+stale,
+                    "Обработка прервана системой. Готовые части сохранены — можно продолжить.");
+                String old=s.getString("telemetry_for_"+stale,"");
+                if(old.startsWith("В работе"))edit.putString("telemetry_for_"+stale,
+                    "Прервано системой"+old.substring("В работе".length()));
+            }
             edit.apply();
         }
     }
@@ -118,6 +124,7 @@ public final class MagirWhisperService extends Service {
         else startForeground(ID,notice(message));
     }
     private void status(String text){
+        if(timedOut)return;
         p().edit().putString("status",text)
             .putString("status_for_"+runningSession,text).apply();
         NotificationManager n=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
@@ -139,6 +146,7 @@ public final class MagirWhisperService extends Service {
         if(intent==null||!START.equals(intent.getAction()))return START_NOT_STICKY;
         reconcile(this);
         String name=intent.getStringExtra(EXTRA_SESSION);
+        if(processRunning&&!running){setSessionStatus(name,"Предыдущий запуск ещё завершает нативную обработку.");stopSelf(startId);return START_NOT_STICKY;}
         File session=MagirSessions.find(this,name);
         if(session==null){
             p().edit().putString("status","Нет сохранённой записи").apply();
@@ -247,6 +255,7 @@ public final class MagirWhisperService extends Service {
             status("Загружаю модель в память телефона…");
             telemetry.awaitCool(this::status);
             engine.open();
+            final WhisperEngine activeEngine=engine;
             double offset=0;
             long totalAudioMs=0,totalWorkMs=0;
             int processed=0;
@@ -263,7 +272,9 @@ public final class MagirWhisperService extends Service {
                 boolean timedMissing=!timed.exists()||timed.length()==0;
                 if(textMissing||timedMissing){
                     telemetry.awaitCool(this::status);
-                    String label="Whisper ("+engine.getThreads()+" потоков): часть "+(i+1)+" из "+parts.length;
+                    final String partLabel="часть "+(i+1)+" из "+parts.length;
+                    String label="Whisper ("+engine.adaptThreads()+" потоков): "+partLabel;
+                    final long coolingBefore=telemetry.coolingElapsed();
                     long partStart=android.os.SystemClock.elapsedRealtime();
                     beginPart(label);
                     File wav=null;
@@ -273,8 +284,15 @@ public final class MagirWhisperService extends Service {
                         long converted=android.os.SystemClock.elapsedRealtime();
                         endPart();
                         telemetry.awaitCool(this::status);
-                        beginPart(label+" · распознавание");
-                        engine.transcribe(wav,temp,timedTemp,offset);
+                        final String[] inferenceStage={"распознавание"};
+                        activeEngine.transcribe(wav,temp,timedTemp,offset,()->{
+                            endPart();
+                            telemetry.awaitCool(this::status);
+                            int n=activeEngine.adaptThreads();
+                            beginPart("Whisper ("+n+" потоков): "+partLabel+" · "+inferenceStage[0]);
+                            return n;
+                        },stage->{inferenceStage[0]=stage;beginPart(partLabel+" · "+stage);});
+                        if(Thread.currentThread().isInterrupted()||timedOut)throw new InterruptedException();
                         long recognized=android.os.SystemClock.elapsedRealtime();
                         if(!temp.exists())throw new IllegalStateException("Не создан черновик");
                         if(temp.length()==0){
@@ -287,7 +305,7 @@ public final class MagirWhisperService extends Service {
                         else if(temp.exists())temp.delete();
                         endPart();
                         rebuild(dir,parts,new File(dir,"transcript_whisper_ru.txt"));
-                        long work=android.os.SystemClock.elapsedRealtime()-partStart;
+                        long work=Math.max(0,android.os.SystemClock.elapsedRealtime()-partStart-(telemetry.coolingElapsed()-coolingBefore));
                         telemetry.part(Math.round(length*1000),work);
                         totalWorkMs+=work;totalAudioMs+=Math.round(length*1000);processed++;
                         String metrics="Потоки: "+engine.getThreads()+" · аудио "+elapsed(Math.round(length*1000))+
@@ -320,7 +338,7 @@ public final class MagirWhisperService extends Service {
         }finally{
             endPart();
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
-            telemetry.close();telemetry.save(result);
+            telemetry.close();telemetry.save(timedOut?"Остановлено: лимит фоновой службы Android":result);
             main.post(()->finishCurrent(dir));
         }
     }
@@ -330,7 +348,7 @@ public final class MagirWhisperService extends Service {
         worker=null;
         processRunning=false;
         p().edit().putBoolean("running",false).remove("active_session").apply();
-        if(!readQueue(this).isEmpty()){
+        if(!timedOut&&!readQueue(this).isEmpty()){
             startNext();
         }else{
             releaseWakeLock();
@@ -369,11 +387,19 @@ public final class MagirWhisperService extends Service {
         }
         MagirSessions.replaceFile(tmp,output);
     }
+    @Override public void onTimeout(int startId,int fgsType){
+        timedOut=true;
+        endPart();
+        String message="Достигнут лимит фоновой обработки Android. Готовые части сохранены; продолжи из приложения.";
+        p().edit().putString("status",message).putString("status_for_"+runningSession,message).commit();
+        if(worker!=null)worker.interrupt();
+        releaseWakeLock();stopForeground(true);stopSelf();
+    }
     @Override public void onDestroy(){
         main.removeCallbacks(progressTick);
         if(worker!=null&&running)worker.interrupt();
         releaseWakeLock();
-        processRunning=false;
+        if(worker==null||!worker.isAlive())processRunning=false;
         stopForeground(true);
         super.onDestroy();
     }

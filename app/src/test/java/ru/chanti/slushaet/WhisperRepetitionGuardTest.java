@@ -43,6 +43,15 @@ public final class WhisperRepetitionGuardTest {
         for (boolean value : flagged) assertFalse(value);
     }
 
+    @Test public void detectsSustainedTwoWordLoopWithoutFlaggingNaturalRepeat() {
+        List<WhisperRepetitionGuard.Segment> segments = new ArrayList<>();
+        for(int i=0;i<10;i++)segments.add(new WhisperRepetitionGuard.Segment(i*4000L,i*4000L+3800L,"Не знаю."));
+        for(boolean value:WhisperRepetitionGuard.detect(segments))assertTrue(value);
+        for(boolean value:WhisperRepetitionGuard.detect(segments.subList(0,3)))assertFalse(value);
+        assertTrue(WhisperRepetitionGuard.hasInternalLoop("Не знаю ".repeat(8)));
+        assertFalse(WhisperRepetitionGuard.hasInternalLoop("Не знаю не знаю не знаю"));
+    }
+
     @Test public void normalizesPunctuationAndYo() {
         assertTrue(WhisperRepetitionGuard.hasInternalLoop(
             "Душа в нём остаётся! Душа в нем остается? " +

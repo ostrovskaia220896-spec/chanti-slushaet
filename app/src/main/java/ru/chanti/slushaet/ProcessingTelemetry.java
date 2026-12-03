@@ -26,11 +26,12 @@ final class ProcessingTelemetry implements AutoCloseable {
     private volatile boolean closed=false;
     private volatile int maxTemp=-1;
     private volatile long coolingMs=0;
+    private volatile long coolingSince=0;
     private volatile long audioMs=0;
     private volatile long computeMs=0;
     private volatile int completed=0;
     private final Runnable tick=new Runnable(){
-        public void run(){if(closed)return; sample(); handler.postDelayed(this,10000);}
+        public void run(){if(closed)return; sample(); saveRunning(); if(!closed)handler.postDelayed(this,10000);}
     };
     ProcessingTelemetry(Context c, SharedPreferences p, String session){
         context=c.getApplicationContext();prefs=p;key="telemetry_for_"+session;
@@ -57,32 +58,49 @@ final class ProcessingTelemetry implements AutoCloseable {
     private synchronized void sample(){int t=temperature(context);if(t>maxTemp)maxTemp=t;}
     static boolean hot(int t,int status){return t>=420||status>=PowerManager.THERMAL_STATUS_SEVERE;}
     static boolean cooled(int t,int status){return (t<0||t<=390)&&status<PowerManager.THERMAL_STATUS_SEVERE;}
+    // The preference is a maximum; reduce CPU contention before reaching the existing hard limit.
+    static int recommendedThreads(int configured,int batteryTenths,int systemThermal){
+        int max=Math.max(2,Math.min(6,configured));
+        if(batteryTenths>=400||systemThermal>=PowerManager.THERMAL_STATUS_MODERATE)
+            return Math.min(max,2);
+        if(batteryTenths>=380||systemThermal>=PowerManager.THERMAL_STATUS_LIGHT)
+            return Math.min(max,4);
+        return max;
+    }
+    synchronized long coolingElapsed(){
+        return coolingMs+(coolingSince==0?0:Math.max(0,SystemClock.elapsedRealtime()-coolingSince));
+    }
+    private synchronized void startCooling(long now){coolingSince=now;}
+    private synchronized void endCooling(){
+        if(coolingSince!=0){coolingMs+=Math.max(0,SystemClock.elapsedRealtime()-coolingSince);coolingSince=0;}
+    }
+    private synchronized void saveRunning(){if(!closed)save("В работе");}
     void awaitCool(Consumer<String> status)throws InterruptedException{
         if(Thread.currentThread().isInterrupted())throw new InterruptedException();
         sample();
         if(!hot(temperature(context),thermal(context)))return;
-        long began=SystemClock.elapsedRealtime();
+        startCooling(SystemClock.elapsedRealtime());
         try{
             while(!cooled(temperature(context),thermal(context))){
-                sample();status.accept("Охлаждение · "+current(context)+" · продолжу автоматически");
+                sample();saveRunning();status.accept("Охлаждение · "+current(context)+" · продолжу автоматически");
                 Thread.sleep(15000);
             }
-        }finally{coolingMs+=SystemClock.elapsedRealtime()-began;}
+        }finally{endCooling();saveRunning();}
     }
-    void part(long audio,long work){audioMs+=audio;computeMs+=work;completed++;sample();save("В работе");}
+    synchronized void part(long audio,long work){audioMs+=audio;computeMs+=Math.max(0,work);completed++;sample();saveRunning();}
     private static String duration(long ms){
         long sec=Math.max(0,ms/1000);
         return String.format(Locale.US,"%d:%02d:%02d",sec/3600,(sec/60)%60,sec%60);
     }
-    void save(String state){
+    synchronized void save(String state){
         DateFormat fmt=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT);
         String s=state+" · начало "+fmt.format(new Date(wall))+
             ("В работе".equals(state)?"":" · окончание "+fmt.format(new Date()))+
             "\nЧасти за запуск: "+completed+" · аудио "+duration(audioMs)+
             " · обработка "+duration(computeMs)+" · всего "+duration(SystemClock.elapsedRealtime()-start)+
-            " · охлаждение "+duration(coolingMs)+" · макс. аккумулятора "+tempLabel(maxTemp);
+            " · охлаждение "+duration(coolingElapsed())+" · макс. аккумулятора "+tempLabel(maxTemp);
         if(computeMs>0&&audioMs>0)s+=String.format(Locale.US," · скорость %.2fx реального времени",(double)audioMs/computeMs);
         prefs.edit().putString(key,s).apply();
     }
-    @Override public void close(){closed=true;handler.removeCallbacks(tick);sample();}
+    @Override public synchronized void close(){closed=true;handler.removeCallbacks(tick);sample();}
 }

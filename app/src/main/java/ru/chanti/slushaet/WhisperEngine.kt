@@ -8,6 +8,10 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileWriter
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.function.Consumer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -15,35 +19,135 @@ import java.util.Locale
 /** Runs Whisper.cpp offline; one model loaded for all five-minute session fragments. */
 class WhisperEngine(private val ctx: Context, private val path: String) : AutoCloseable {
     private var model: WhisperModel? = null
-    // Keep the choice constant during a session; quality/model settings are unchanged.
-    val threads: Int = ctx.getSharedPreferences("magir_performance", Context.MODE_PRIVATE)
-        .getInt("whisper_threads", 6).coerceIn(4, 6)
+    // User choice is a ceiling. Adapt between native calls, not during inference.
+    private val configuredThreads: Int = ctx.getSharedPreferences("magir_performance", Context.MODE_PRIVATE)
+        .getInt("whisper_threads", 6).coerceIn(2, 6)
+    var threads: Int = configuredThreads
+        private set
+    fun adaptThreads(): Int {
+        threads = ProcessingTelemetry.recommendedThreads(configuredThreads,
+            ProcessingTelemetry.temperature(ctx), ProcessingTelemetry.thermal(ctx))
+        return threads
+    }
 
     fun open() = runBlocking {
         model = Whisper.loadModel(ctx, path)
     }
 
-    fun transcribe(wav: File, target: File, timedTarget: File, offsetSeconds: Double) = runBlocking {
+    private data class Pass(val segments: List<WhisperRepetitionGuard.Segment>, val text: String)
+    private fun flags(pass: Pass): BooleanArray = WhisperRepetitionGuard.detect(pass.segments)
+    private fun suspicious(pass: Pass): Boolean =
+        flags(pass).any { it } || (pass.segments.isEmpty() && WhisperRepetitionGuard.hasInternalLoop(pass.text))
+    private fun asJson(pass: Pass): JSONObject {
+        val spans = JSONArray()
+        for (seg in pass.segments) spans.put(JSONObject().put("startMs", seg.startMs)
+            .put("endMs", seg.endMs).put("text", seg.text))
+        return JSONObject().put("segments", spans).put("text", pass.text)
+    }
+
+    /** The converter produces canonical 44-byte 16kHz mono PCM WAV files. */
+    private fun slice(source: File, startMs: Long, endMs: Long): File {
+        val result = File.createTempFile("whisper-retry-", ".wav", source.parentFile)
+        try {
+            RandomAccessFile(source, "r").use { input ->
+                val header = ByteArray(44)
+                input.readFully(header)
+                val from = startMs * 32L
+                val count = minOf((endMs - startMs) * 32L, input.length() - 44L - from)
+                require(count > 0L && count <= Int.MAX_VALUE - 36L && count % 2L == 0L)
+                RandomAccessFile(result, "rw").use { output ->
+                    output.write(header)
+                    output.seek(4); output.writeInt(Integer.reverseBytes((count + 36L).toInt()))
+                    output.seek(40); output.writeInt(Integer.reverseBytes(count.toInt()))
+                    input.seek(44L + from)
+                    val buffer = ByteArray(65536)
+                    var left = count
+                    while (left > 0L) {
+                        val n = minOf(left, buffer.size.toLong()).toInt()
+                        input.readFully(buffer, 0, n); output.write(buffer, 0, n); left -= n
+                    }
+                }
+            }
+            return result
+        } catch (e: Exception) {
+            result.delete(); throw e
+        }
+    }
+
+    @JvmOverloads
+    fun transcribe(wav: File, target: File, timedTarget: File, offsetSeconds: Double,
+                   checkpoint: Callable<Int>? = null, onRetry: Consumer<String>? = null) = runBlocking {
         val m = model ?: throw IllegalStateException("Whisper model not loaded")
-        val result = Whisper.transcribe(
-            m, wav.absolutePath,
-            WhisperConfig(language = "ru", translate = false, threads = threads)
-        )
+        suspend fun recognize(file: File): Pass {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val n = checkpoint?.call() ?: adaptThreads()
+            val result = Whisper.transcribe(m, file.absolutePath,
+                WhisperConfig(language = "ru", translate = false, threads = n))
+            return Pass(result.segments.filter { it.text.isNotBlank() }.map {
+                WhisperRepetitionGuard.Segment(it.startMs.toLong(), it.endMs.toLong(), it.text)
+            }, result.text)
+        }
+        val original = recognize(wav)
+        var selected = original
+        var retryState = "not_needed"
+        var retryDiagnostic: Pass? = null
+        if (suspicious(original)) {
+            retryState = "unresolved"
+            try {
+                // A bounded second pass resets Whisper context at each minute.
+                // Two seconds of overlap on each side protects words near a cut.
+                val duration = (wav.length() - 44L) / 32L
+                val combined = mutableListOf<WhisperRepetitionGuard.Segment>()
+                var coreStart = 0L
+                while (coreStart < duration) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    val coreEnd = minOf(duration, coreStart + 60_000L)
+                    val from = maxOf(0L, coreStart - 2_000L)
+                    val to = minOf(duration, coreEnd + 2_000L)
+                    onRetry?.accept("Повторная проверка Whisper: ${coreStart / 1000}–${coreEnd / 1000} с")
+                    val clip = slice(wav, from, to)
+                    try {
+                        val pass = recognize(clip)
+                        for (seg in pass.segments) {
+                            if (seg.startMs < 0L || seg.endMs <= seg.startMs) continue
+                            val start = (from + seg.startMs).coerceIn(from, to)
+                            val end = (from + seg.endMs).coerceIn(from, to)
+                            val mid = start + (end - start) / 2L
+                            if (end > start && mid >= coreStart && mid < coreEnd)
+                                combined.add(WhisperRepetitionGuard.Segment(start, end, seg.text))
+                        }
+                    } finally { clip.delete() }
+                    coreStart = coreEnd
+                }
+                val retry = Pass(combined.sortedBy { it.startMs }, combined.joinToString(" ") { it.text })
+                retryDiagnostic = retry
+                // Never replace a suspicious first pass with an empty/looping pass.
+                // Preserve both alternatives in the sidecar for comparison.
+                if (retry.segments.isNotEmpty() && !suspicious(retry)) {
+                    selected = retry
+                    retryState = "recovered_candidate"
+                }
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                retryState = "retry_failed_" + e.javaClass.simpleName
+            }
+        }
         val spans = JSONArray()
         val untimed = JSONArray()
         val untimedFlags = JSONArray()
-        val candidates = result.segments.filter { it.text.isNotBlank() }
-        val repeated = WhisperRepetitionGuard.detect(candidates.map {
-            WhisperRepetitionGuard.Segment(it.startMs.toLong(), it.endMs.toLong(), it.text)
-        })
+        val candidates = selected.segments
+        val repeated = flags(selected)
         var candidateIndex = 0
         FileWriter(target, false).use { file ->
             if (candidates.isEmpty()) {
-                if (result.text.isNotBlank()) {
-                    file.write(format(offsetSeconds, result.text))
-                    untimed.put(result.text)
+                if (selected.text.isNotBlank()) {
+                    file.write(format(offsetSeconds, selected.text))
+                    untimed.put(selected.text)
                     val flags = JSONArray()
-                    if (WhisperRepetitionGuard.hasInternalLoop(result.text))
+                    if (WhisperRepetitionGuard.hasInternalLoop(selected.text))
                         flags.put(WhisperRepetitionGuard.FLAG_REPETITION_LOOP)
                     untimedFlags.put(flags)
                 }
@@ -72,13 +176,16 @@ class WhisperEngine(private val ctx: Context, private val path: String) : AutoCl
                 }
             }
         }
-        // The source TXT is deliberately kept verbatim. Quality flags are metadata only.
+        // The chosen pass stays verbatim; preserve the first pass and any retry for audit.
         // Local times are relative to the audio part; offset is accumulated session audio time.
         val data = JSONObject().put("schema", 1)
             .put("offsetMs", Math.round(offsetSeconds * 1000.0))
             .put("segments", spans).put("untimedText", untimed)
             .put("untimedQualityFlags", untimedFlags)
             .put("suspectedRepetitionSegments", repeated.count { it })
+            .put("retryState", retryState)
+        if (retryState != "not_needed") data.put("initialRecognition", asJson(original))
+        retryDiagnostic?.let { data.put("retryRecognition", asJson(it)) }
         FileOutputStream(timedTarget, false).use {
             it.write(data.toString().toByteArray(Charsets.UTF_8))
             it.fd.sync()

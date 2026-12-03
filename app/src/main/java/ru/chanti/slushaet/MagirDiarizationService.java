@@ -28,6 +28,7 @@ public final class MagirDiarizationService extends Service {
     private static final int ID=109;
     private static volatile boolean processRunning=false;
     private volatile boolean running=false;
+    private volatile boolean timedOut=false;
     private String runningSession="";
     private Thread worker;
     private PowerManager.WakeLock wake;
@@ -52,6 +53,9 @@ public final class MagirDiarizationService extends Service {
             String stale=s.getString("active_session","");
             SharedPreferences.Editor edit=s.edit().putBoolean("running",false).remove("active_session");
             if(!stale.isEmpty()){
+                String old=s.getString("telemetry_for_"+stale,"");
+                if(old.startsWith("В работе"))edit.putString("telemetry_for_"+stale,
+                    "Прервано системой"+old.substring("В работе".length()));
                 String phase=s.getString("diagnostic_phase","не определён");
                 String reason=previousExit(c,s);
                 edit.putString("status_for_"+stale,
@@ -108,6 +112,7 @@ public final class MagirDiarizationService extends Service {
         else startForeground(ID,notice(message));
     }
     private void status(String message){
+        if(timedOut)return;
         p().edit().putString("status",message)
             .putString("status_for_"+runningSession,message).apply();
         NotificationManager n=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
@@ -125,6 +130,10 @@ public final class MagirDiarizationService extends Service {
         File session=MagirSessions.find(this,name);
         if(session==null){
             p().edit().putString("status","Запись не найдена").apply();
+            stopSelf(startId);return START_NOT_STICKY;
+        }
+        if(processRunning&&!running){
+            p().edit().putString("status_for_"+name,"Предыдущий запуск ещё завершает нативную обработку.").apply();
             stopSelf(startId);return START_NOT_STICKY;
         }
         if(running){
@@ -221,6 +230,7 @@ public final class MagirDiarizationService extends Service {
                             stage("Часть "+partNumber+" из "+parts.length+": "+phase);
                             return kotlin.Unit.INSTANCE;
                         });
+                        if(Thread.currentThread().isInterrupted()||timedOut)throw new InterruptedException();
                         stage("Часть "+partNumber+" из "+parts.length+": сохранение разметки");
                         File pending=new File(temporary[i].getParentFile(),name+".tmp");
                         MagirDiarizationFiles.writeSidecar(pending,offsetMs,turns);
@@ -259,7 +269,7 @@ public final class MagirDiarizationService extends Service {
         }catch(Exception error){
             status("Ошибка разделения голосов: "+error.getClass().getSimpleName()+": "+error.getMessage());
         }finally{
-            telemetry.close();telemetry.save(result);
+            telemetry.close();telemetry.save(timedOut?"Остановлено: лимит фоновой службы Android":result);
             main.post(()->finish());
         }
     }
@@ -296,9 +306,16 @@ public final class MagirDiarizationService extends Service {
         if(wake!=null&&wake.isHeld())wake.release();
         wake=null;
     }
+    @Override public void onTimeout(int startId,int fgsType){
+        timedOut=true;
+        String message="Достигнут лимит фоновой обработки Android. Контрольные точки сохранены; продолжи из приложения.";
+        p().edit().putString("status",message).putString("status_for_"+runningSession,message).commit();
+        if(worker!=null)worker.interrupt();
+        releaseWakeLock();stopForeground(true);stopSelf();
+    }
     @Override public void onDestroy(){
         if(worker!=null&&running)worker.interrupt();
-        releaseWakeLock();processRunning=false;
+        releaseWakeLock();if(worker==null||!worker.isAlive())processRunning=false;
         stopForeground(true);super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent){return null;}
