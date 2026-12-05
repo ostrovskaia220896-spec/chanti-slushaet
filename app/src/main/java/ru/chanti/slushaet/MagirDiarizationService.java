@@ -58,15 +58,20 @@ public final class MagirDiarizationService extends Service {
                     "Прервано системой"+old.substring("В работе".length()));
                 String phase=s.getString("diagnostic_phase","не определён");
                 String reason=previousExit(c,s);
+                boolean recover=MagirRecovery.request(s,stale,userRequestedExit(reason));
                 edit.putString("status_for_"+stale,
                     "Разделение голосов прервано. Этап: "+phase+
                     ". Причина Android: "+reason+
-                    ". Исходная расшифровка сохранена.");
+                    ". Исходная расшифровка сохранена."
+                    +(recover?" Продолжу при открытии приложения.":" Можно продолжить вручную."));
             }
             edit.apply();
         }
     }
-    private static String previousExit(Context c,SharedPreferences s){
+    static boolean userRequestedExit(String reason){
+        return "остановка по запросу пользователя".equals(reason);
+    }
+    static String previousExit(Context c,SharedPreferences s){
         if(Build.VERSION.SDK_INT<30)return "недоступна";
         int pid=s.getInt("diagnostic_pid",0);
         long started=s.getLong("diagnostic_started",0);
@@ -120,6 +125,7 @@ public final class MagirDiarizationService extends Service {
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null&&STOP.equals(intent.getAction())){
+            MagirRecovery.stopped(p());
             if(worker!=null)worker.interrupt();
             else{stopForeground(true);stopSelf();}
             return START_NOT_STICKY;
@@ -158,13 +164,16 @@ public final class MagirDiarizationService extends Service {
         try{
             foreground("Готовлю модели разделения голосов…");
             running=true;processRunning=true;runningSession=name;
+            boolean automatic=intent.getBooleanExtra(MagirRecovery.AUTO,false);
+            boolean newPass=!automatic&&p().getString("telemetry_for_"+name,"").startsWith("Готово");
+            MagirRecovery.started(p(),name,automatic);
             p().edit().putBoolean("running",true).putString("active_session",name)
                 .putString("status_for_"+name,"Готовлю модели разделения голосов…")
                 .putInt("diagnostic_pid",android.os.Process.myPid())
                 .putLong("diagnostic_started",System.currentTimeMillis())
                 .putString("diagnostic_phase","запуск службы").commit();
             acquireWakeLock();
-            worker=new Thread(()->run(session),"Magir-Diarization-"+name);
+            worker=new Thread(()->run(session,newPass),"Magir-Diarization-"+name);
             worker.start();
         }catch(Exception error){
             running=false;processRunning=false;
@@ -175,11 +184,11 @@ public final class MagirDiarizationService extends Service {
         return START_NOT_STICKY;
     }
 
-    private void run(File dir){
+    private void run(File dir,boolean newPass){
         File[] parts=MagirSessions.audio(dir);
         File[] temporary=new File[parts.length];
         File[] finalFiles=new File[parts.length];
-        ProcessingTelemetry telemetry=new ProcessingTelemetry(this,p(),dir.getName());
+        ProcessingTelemetry telemetry=new ProcessingTelemetry(this,p(),dir.getName(),newPass);
         String result="Прервано";
         try{
             telemetry.awaitCool(this::status);
@@ -199,10 +208,20 @@ public final class MagirDiarizationService extends Service {
             String[] profileNames=VoiceProfileStore.names(this);
             SpeakerCheckpoints checkpoints=new SpeakerCheckpoints(this,dir,parts);
             telemetry.awaitCool(this::status);
-            stage("Инициализация нативных моделей Sherpa");
+            int preferred=getSharedPreferences("magir_performance",MODE_PRIVATE).getInt("speaker_threads",1);
+            final int threads=preferred==2?2:1;
+            p().edit().putInt("speaker_threads_for_"+dir.getName(),threads).apply();
+            stage("Инициализация моделей Sherpa · "+threads+" поток(а)");
             try(MagirSpeakerDiarizationPipeline pipeline=
                     new MagirSpeakerDiarizationPipeline(models.getSegmentation(),
-                        models.getEmbedding(),2,0.5f,0.5f,0.06f)){
+                        models.getEmbedding(),threads,0.5f,0.5f,0.06f,()->{
+                            try{telemetry.awaitCool(this::status);}
+                            catch(InterruptedException stopped){
+                                Thread.currentThread().interrupt();
+                                throw new java.util.concurrent.CancellationException("Остановлено");
+                            }
+                            return kotlin.Unit.INSTANCE;
+                        })){
                 stage("Подготавливаю три постоянных голоса");
                 File[] refs=new File[3];
                 try{
@@ -272,10 +291,13 @@ public final class MagirDiarizationService extends Service {
             result="Остановлено";
             status("Разделение остановлено. Готовые контрольные точки сохранены; можно продолжить.");
         }catch(LinkageError error){
+            result="Ошибка";
             status("Ошибка подключения нативной библиотеки: "+error.getClass().getSimpleName()+": "+error.getMessage());
         }catch(OutOfMemoryError error){
+            result="Ошибка";
             status("Не хватает памяти для разделения голосов. Исходный текст сохранён.");
         }catch(Exception error){
+            result="Ошибка";
             status("Ошибка разделения голосов: "+error.getClass().getSimpleName()+": "+error.getMessage());
         }finally{
             telemetry.close();telemetry.save(timedOut?"Остановлено: лимит фоновой службы Android":result);
@@ -300,6 +322,7 @@ public final class MagirDiarizationService extends Service {
         return ids.size();
     }
     private void finish(){
+        if(!timedOut)MagirRecovery.finished(p());
         running=false;processRunning=false;worker=null;
         p().edit().putBoolean("running",false).remove("active_session").apply();
         releaseWakeLock();stopForeground(true);stopSelf();
@@ -317,7 +340,9 @@ public final class MagirDiarizationService extends Service {
     }
     @Override public void onTimeout(int startId,int fgsType){
         timedOut=true;
-        String message="Достигнут лимит фоновой обработки Android. Контрольные точки сохранены; продолжи из приложения.";
+        boolean resume=MagirRecovery.request(p(),runningSession,false);
+        String message="Достигнут лимит фоновой обработки Android. Контрольные точки сохранены."
+            +(resume?" Продолжу при открытии приложения.":" Можно продолжить вручную.");
         p().edit().putString("status",message).putString("status_for_"+runningSession,message).commit();
         if(worker!=null)worker.interrupt();
         releaseWakeLock();stopForeground(true);stopSelf();

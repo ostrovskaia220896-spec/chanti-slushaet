@@ -16,7 +16,8 @@ class SherpaSpeakerEmbeddingEngine(
     numThreads: Int = 2,
     private val minTurnMs: Long = 1200L,
     private val maxEmbeddingsPerSpeaker: Int = 6,
-    private val maxSecondsPerEmbedding: Int = 6
+    private val maxSecondsPerEmbedding: Int = 6,
+    private val onCheckpoint: (() -> Unit)? = null
 ) : Closeable {
     private val extractor: SpeakerEmbeddingExtractor
 
@@ -109,6 +110,8 @@ class SherpaSpeakerEmbeddingEngine(
     }
 
     private fun compute(samples: FloatArray): FloatArray? {
+        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+        onCheckpoint?.invoke()
         val stream: OnlineStream = extractor.createStream()
         try {
             stream.acceptWaveform(samples, 16000)

@@ -23,6 +23,17 @@ final class VoiceProfileStore {
         .getString("name_"+i,"Участник "+(i+1));}
     static String[] names(Context c){return new String[]{name(c,0),name(c,1),name(c,2)};}
     static String summary(Context c){return String.join(", ",names(c));}
+    static boolean rememberedConsent(Context c){
+        return ready(c)&&c.getSharedPreferences(PREF,0).getString("recording_consent_group_v1","").equals(summary(c))
+            &&c.getSharedPreferences(PREF,0).getLong("recording_consent_at_v1",0)>0;
+    }
+    static void rememberConsent(Context c){
+        if(ready(c))c.getSharedPreferences(PREF,0).edit().putString("recording_consent_group_v1",summary(c))
+            .putLong("recording_consent_at_v1",System.currentTimeMillis()).commit();
+    }
+    static void clearConsent(Context c){
+        c.getSharedPreferences(PREF,0).edit().remove("recording_consent_group_v1").remove("recording_consent_at_v1").commit();
+    }
     static void clear(Context c){
         for(int i=0;i<3;i++)file(c,i).delete();
         c.getSharedPreferences(PREF,0).edit().clear().apply();
@@ -59,7 +70,8 @@ final class VoiceProfileStore {
             double seconds=MagirSpeechDecoder.duration(tmp);
             if(seconds<10||seconds>300)throw new java.io.IOException("Нужна запись от 10 секунд до 5 минут");
             MagirSessions.replaceFile(tmp,dest);
-            c.getSharedPreferences(PREF,0).edit().putString("name_"+slot,title).commit();
+            c.getSharedPreferences(PREF,0).edit().putString("name_"+slot,title)
+                .remove("recording_consent_group_v1").remove("recording_consent_at_v1").commit();
         }finally{tmp.delete();}
     }
 }

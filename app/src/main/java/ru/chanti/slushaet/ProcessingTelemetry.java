@@ -19,7 +19,8 @@ import java.util.function.Consumer;
 final class ProcessingTelemetry implements AutoCloseable {
     private final Context context;
     private final SharedPreferences prefs;
-    private final String key;
+    private final String key,totalKey;
+    private final ProcessingTotals previous;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final long start=SystemClock.elapsedRealtime();
     private final long wall=System.currentTimeMillis();
@@ -34,8 +35,18 @@ final class ProcessingTelemetry implements AutoCloseable {
         public void run(){if(closed)return; sample(); saveRunning(); if(!closed)handler.postDelayed(this,10000);}
     };
     ProcessingTelemetry(Context c, SharedPreferences p, String session){
+        this(c,p,session,false);
+    }
+    ProcessingTelemetry(Context c, SharedPreferences p, String session,boolean newPass){
         context=c.getApplicationContext();prefs=p;key="telemetry_for_"+session;
+        totalKey="telemetry_totals_v1_"+session;
+        previous=newPass?ProcessingTotals.empty():readTotals(p,totalKey);
         sample();save("В работе");handler.postDelayed(tick,10000);
+    }
+    private static ProcessingTotals readTotals(SharedPreferences p,String prefix){
+        return new ProcessingTotals(p.getInt(prefix+"_runs",0),p.getInt(prefix+"_parts",0),
+            p.getLong(prefix+"_audio",0),p.getLong(prefix+"_compute",0),
+            p.getLong(prefix+"_elapsed",0),p.getLong(prefix+"_cooling",0),p.getInt(prefix+"_max",-1));
     }
     static int temperature(Context c){
         try{
@@ -100,7 +111,18 @@ final class ProcessingTelemetry implements AutoCloseable {
             " · обработка "+duration(computeMs)+" · всего "+duration(SystemClock.elapsedRealtime()-start)+
             " · охлаждение "+duration(coolingElapsed())+" · макс. аккумулятора "+tempLabel(maxTemp);
         if(computeMs>0&&audioMs>0)s+=String.format(Locale.US," · скорость %.2fx реального времени",(double)audioMs/computeMs);
-        prefs.edit().putString(key,s).apply();
+        ProcessingTotals total=previous.plus(new ProcessingTotals(1,completed,audioMs,computeMs,
+            SystemClock.elapsedRealtime()-start,coolingElapsed(),maxTemp));
+        String all="Накоплено с RC10: "+total.runs+" запусков · "+total.parts+" обработок частей"
+            +" · аудио "+duration(total.audio)+" · обработка "+duration(total.compute)
+            +" · всего "+duration(total.elapsed)+" · охлаждение "+duration(total.cooling)
+            +" · макс. аккумулятора "+tempLabel(total.maxTemp);
+        if(total.elapsed>0&&total.audio>0)all+=String.format(Locale.US," · общая скорость %.2fx",(double)total.audio/total.elapsed);
+        prefs.edit().putString(key,s+"\n"+all)
+            .putInt(totalKey+"_runs",total.runs).putInt(totalKey+"_parts",total.parts)
+            .putLong(totalKey+"_audio",total.audio).putLong(totalKey+"_compute",total.compute)
+            .putLong(totalKey+"_elapsed",total.elapsed).putLong(totalKey+"_cooling",total.cooling)
+            .putInt(totalKey+"_max",total.maxTemp).apply();
     }
     @Override public synchronized void close(){closed=true;handler.removeCallbacks(tick);sample();}
 }

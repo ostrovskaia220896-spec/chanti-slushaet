@@ -37,6 +37,7 @@ public final class MagirWhisperService extends Service {
     private volatile boolean running=false;
     private volatile boolean timedOut=false;
     private String runningSession="";
+    private String automaticSession="";
     private Thread worker;
     private PowerManager.WakeLock wake;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -94,8 +95,11 @@ public final class MagirWhisperService extends Service {
             SharedPreferences.Editor edit=s.edit().putBoolean("running",false)
                 .remove("active_session");
             if(!stale.isEmpty()){
+                String reason=MagirDiarizationService.previousExit(c,s);
+                boolean recover=MagirRecovery.request(s,stale,MagirDiarizationService.userRequestedExit(reason));
                 edit.putString("status_for_"+stale,
-                    "Обработка прервана системой. Готовые части сохранены — можно продолжить.");
+                    "Обработка прервана. Причина Android: "+reason+". Готовые части сохранены."
+                    +(recover?" Продолжу при открытии приложения.":" Можно продолжить вручную."));
                 String old=s.getString("telemetry_for_"+stale,"");
                 if(old.startsWith("В работе"))edit.putString("telemetry_for_"+stale,
                     "Прервано системой"+old.substring("В работе".length()));
@@ -136,6 +140,7 @@ public final class MagirWhisperService extends Service {
 
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null&&STOP.equals(intent.getAction())){
+            MagirRecovery.stopped(p());
             ArrayList<String> queue=readQueue(this);
             for(String name:queue)setSessionStatus(name,"Очередь отменена пользователем.");
             writeQueue(new ArrayList<>());
@@ -170,6 +175,11 @@ public final class MagirWhisperService extends Service {
         try{
             ensureForeground("Добавляю запись в очередь…");
             ArrayList<String> queue=readQueue(this);
+            boolean automatic=intent.getBooleanExtra(MagirRecovery.AUTO,false);
+            if(automatic&&!running){
+                automaticSession=name;
+                queue.remove(name);queue.add(0,name);writeQueue(queue);
+            }
             boolean active=name.equals(runningSession)&&running;
             if(!active&&!MagirQueueRules.contains(queue,name)){
                 queue=MagirQueueRules.enqueue(queue,name);
@@ -201,11 +211,16 @@ public final class MagirWhisperService extends Service {
                 continue;
             }
             runningSession=name;
+            MagirRecovery.started(p(),name,name.equals(automaticSession));
+            automaticSession="";
             running=true;
             acquireWakeLock();
             processRunning=true;
             p().edit().putBoolean("running",true).putString("active_session",name)
-                .putString("status_for_"+name,"Готовлю Whisper…").apply();
+                .putString("status_for_"+name,"Готовлю Whisper…")
+                .putInt("diagnostic_pid",android.os.Process.myPid())
+                .putLong("diagnostic_started",System.currentTimeMillis())
+                .putString("diagnostic_phase","запуск Whisper").commit();
             File selected=session;
             try{
                 worker=new Thread(()->run(selected),"Whisper-"+name);
@@ -231,6 +246,7 @@ public final class MagirWhisperService extends Service {
     }
 
     private void beginPart(String message){
+        p().edit().putString("diagnostic_phase",message).commit();
         phase=message;
         phaseStarted=System.currentTimeMillis();
         main.removeCallbacks(progressTick);
@@ -335,7 +351,7 @@ public final class MagirWhisperService extends Service {
             status("Готово! Точная расшифровка сохранена (TXT)"+
                 (processed>0?" · "+processed+" частей: аудио "+elapsed(totalAudioMs)+
                     ", обработка "+elapsed(totalWorkMs):""));
-        }catch(InterruptedException e){
+        }catch(InterruptedException|java.util.concurrent.CancellationException e){
             result="Остановлено";
             status("Остановлено. Готовые части сохранены, можно продолжить.");
         }catch(Exception e){
@@ -350,6 +366,7 @@ public final class MagirWhisperService extends Service {
     }
 
     private void finishCurrent(File dir){
+        if(!timedOut)MagirRecovery.finished(p());
         running=false;
         worker=null;
         processRunning=false;
@@ -396,7 +413,9 @@ public final class MagirWhisperService extends Service {
     @Override public void onTimeout(int startId,int fgsType){
         timedOut=true;
         endPart();
-        String message="Достигнут лимит фоновой обработки Android. Готовые части сохранены; продолжи из приложения.";
+        boolean resume=MagirRecovery.request(p(),runningSession,false);
+        String message="Достигнут лимит фоновой обработки Android. Готовые части сохранены."
+            +(resume?" Продолжу при открытии приложения.":" Можно продолжить вручную.");
         p().edit().putString("status",message).putString("status_for_"+runningSession,message).commit();
         if(worker!=null)worker.interrupt();
         releaseWakeLock();stopForeground(true);stopSelf();

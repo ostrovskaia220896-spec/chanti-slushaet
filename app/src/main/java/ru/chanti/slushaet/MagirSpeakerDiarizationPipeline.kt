@@ -9,19 +9,20 @@ import java.io.File
  * matcher for the complete game session. This avoids loading a multi-hour game
  * into one giant FloatArray and prevents per-part speaker numbering resets.
  */
-class MagirSpeakerDiarizationPipeline(
+class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
     segmentationModel: File,
     embeddingModel: File,
     numThreads: Int = 2,
     clusterThreshold: Float = 0.5f,
     identityThreshold: Float = 0.5f,
-    identityAmbiguityMargin: Float = 0.06f
+    identityAmbiguityMargin: Float = 0.06f,
+    onCheckpoint: (() -> Unit)? = null
 ) : Closeable {
     private val diarizer = SherpaSpeakerDiarizer(
         segmentationModel, embeddingModel, numThreads, clusterThreshold
     )
     private val embeddings = SherpaSpeakerEmbeddingEngine(
-        embeddingModel, numThreads
+        embeddingModel, numThreads, onCheckpoint = onCheckpoint
     )
     private val identities = SpeakerIdentityMatcher(
         identityThreshold, identityAmbiguityMargin

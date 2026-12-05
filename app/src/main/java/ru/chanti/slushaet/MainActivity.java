@@ -47,7 +47,8 @@ public final class MainActivity extends Activity {
     private TextView magirState,asrState,selectedState,diarizationState,voiceProfileState;
     private boolean profileImporting=false;
     private TextView speedState,thermalState,voiceTimingState;
-    private Button speedMode;
+    private Button speedMode,voiceSpeedMode,consentMode;
+    private TextView consentState;
     private Button listen,record,transcribe,diarize,zip,txt,speakerTxt,chooser;
     private File pendingExportSession;
     private File pendingTextImportSession;
@@ -74,6 +75,8 @@ public final class MainActivity extends Activity {
         if(TrackStore.active(this)&&hasListener())MusicMonitorService.ensure(this);
         MediaScan.read(this);
         handler.removeCallbacks(refresh);handler.post(refresh);
+        // Recovery is deliberately limited to a visible user-opened Activity.
+        MagirRecovery.resumeForeground(this,recording()?recordPrefs().getString("last_session",""):"");
     }
     @Override protected void onPause(){
         handler.removeCallbacks(refresh);super.onPause();
@@ -136,6 +139,9 @@ public final class MainActivity extends Activity {
             "можно ставить несколько сессий в очередь.",13,SUB,false),space(7));
         record=button("🎙 Начать запись «Магира»",true,v->toggleRecording());
         magir.addView(record,space(12));
+        consentState=text("",12,SUB,false);magir.addView(consentState,space(4));
+        consentMode=button("Согласие постоянного состава",false,v->chooseRecordingConsent());
+        magir.addView(consentMode,space(6));
         magirState=text("",13,SUB,false);magir.addView(magirState,space(8));
         chooser=button("📂 Выбрать запись",false,v->chooseSession());
         magir.addView(chooser,space(12));
@@ -156,6 +162,8 @@ public final class MainActivity extends Activity {
         asrState=text("",13,SUB,false);magir.addView(asrState,space(7));
         magir.addView(button("👥 Три постоянных голоса Магира",false,v->showVoiceProfiles()),space(12));
         voiceProfileState=text("",13,SUB,false);magir.addView(voiceProfileState,space(6));
+        voiceSpeedMode=button("Нагрузка разделения голосов",false,v->chooseVoiceSpeedMode());
+        magir.addView(voiceSpeedMode,space(8));
         diarize=button("👥 Различить голоса",false,v->startDiarizationWithConsent());
         magir.addView(diarize,space(12));
         diarizationState=text("",13,SUB,false);magir.addView(diarizationState,space(7));
@@ -303,16 +311,36 @@ public final class MainActivity extends Activity {
             handler.postDelayed(this::update,800);
             return;
         }
+        if(VoiceProfileStore.rememberedConsent(this)){requestRecording();return;}
         new AlertDialog.Builder(this).setTitle("Запись игроков")
             .setMessage("Перед записью убедись, что все участники согласились. " +
                 "Будет включён микрофон. Каждые пять минут — новый отдельный файл, " +
                 "чтобы не потерять целую игру при сбое.")
-            .setPositiveButton("Начать",(d,w)->{
-                if(Build.VERSION.SDK_INT>=23
-                    &&checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC_REQUEST);
-                else startRecording();
-            }).setNegativeButton("Отмена",null).show();
+            .setPositiveButton("Начать",(d,w)->requestRecording())
+            .setNegativeButton("Отмена",null).show();
+    }
+    private void requestRecording(){
+        if(Build.VERSION.SDK_INT>=23
+            &&checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC_REQUEST);
+        else startRecording();
+    }
+    private void chooseRecordingConsent(){
+        if(recording()){Toast.makeText(this,"Сначала останови запись",Toast.LENGTH_SHORT).show();return;}
+        if(VoiceProfileStore.rememberedConsent(this)){
+            new AlertDialog.Builder(this).setTitle("Согласие постоянного состава")
+                .setMessage("Для "+VoiceProfileStore.summary(this)+" включён запуск без повторного окна. Если кто-то отозвал согласие или появился новый участник, сбрось настройку и не записывай без их согласия.")
+                .setPositiveButton("Сбросить согласие",(d,w)->{VoiceProfileStore.clearConsent(this);update();})
+                .setNegativeButton("Закрыть",null).show();
+            return;
+        }
+        if(!VoiceProfileStore.ready(this)){
+            Toast.makeText(this,"Сначала добавь три образца постоянных участников",Toast.LENGTH_LONG).show();return;
+        }
+        new AlertDialog.Builder(this).setTitle("Запомнить согласие трёх участников")
+            .setMessage("Состав: "+VoiceProfileStore.summary(this)+". Включай только если каждый добровольно согласен на запись будущих игр. Начало записи останется ручным. При смене состава или отзыве согласия сбрось эту настройку.")
+            .setPositiveButton("Все трое согласны",(d,w)->{VoiceProfileStore.rememberConsent(this);update();})
+            .setNegativeButton("Отмена",null).show();
     }
     @Override public void onRequestPermissionsResult(int request,String[] perm,int[] grant){
         super.onRequestPermissionsResult(request,perm,grant);
@@ -362,6 +390,17 @@ public final class MainActivity extends Activity {
                     .putInt("whisper_threads",which==0?4:6).apply();
                 d.dismiss();update();
                 Toast.makeText(this,"Применится при следующем запуске расшифровки",Toast.LENGTH_LONG).show();
+            }).setNegativeButton("Закрыть",null).show();
+    }
+    private void chooseVoiceSpeedMode(){
+        if(MagirDiarizationService.isBusy(this)){
+            Toast.makeText(this,"Настройка доступна после окончания определения голосов",Toast.LENGTH_SHORT).show();return;
+        }
+        int current=getSharedPreferences("magir_performance",MODE_PRIVATE).getInt("speaker_threads",1);
+        new AlertDialog.Builder(this).setTitle("Нагрузка разделения голосов")
+            .setSingleChoiceItems(new String[]{"1 поток — экономичный (проверяем)","2 потока — прежний режим"},current==2?1:0,(d,w)->{
+                getSharedPreferences("magir_performance",MODE_PRIVATE).edit().putInt("speaker_threads",w==0?1:2).apply();
+                d.dismiss();update();
             }).setNegativeButton("Закрыть",null).show();
     }
     private void showVoiceProfiles(){
@@ -663,6 +702,11 @@ public final class MainActivity extends Activity {
 
         boolean r=recording();
         record.setText(r?"■ Остановить запись «Магира»":"🎙 Начать запись «Магира»");
+        boolean consent=VoiceProfileStore.rememberedConsent(this);
+        consentState.setText(consent?"Постоянный состав: "+VoiceProfileStore.summary(this)+". Начинай только при действующем согласии всех.":"Перед началом — подтверждение согласия участников.");
+        consentMode.setText(consent?"Сбросить согласие постоянного состава":"Запомнить согласие постоянного состава");
+        consentMode.setEnabled(!r);
+        voiceSpeedMode.setText("⚡ Голоса: "+(getSharedPreferences("magir_performance",MODE_PRIVATE).getInt("speaker_threads",1)==2?"2 потока":"1 поток (экономично)"));
         int finished=recordPrefs().getInt("chunks_completed",0);
         String lastError=recordPrefs().getString("last_error","");
         long started=recordPrefs().getLong("started_at",0);
@@ -681,11 +725,11 @@ public final class MainActivity extends Activity {
             .getInt("whisper_threads",6)+" потоков (авто)");
         speedState.setText(dir==null?"":getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
             .getString("speed_for_"+dir.getName(),"Замеры появятся после обработки нового фрагмента."));
-        thermalState.setText(ProcessingTelemetry.current(this)+" · автоматическое охлаждение между фрагментами"+
+        thermalState.setText(ProcessingTelemetry.current(this)+" · автоматическое охлаждение между фрагментами · Whisper"+
             (dir==null?"":"\n"+getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
                 .getString("telemetry_for_"+dir.getName(),"")));
-        voiceTimingState.setText(dir==null?"":getSharedPreferences(MagirDiarizationService.PREF,MODE_PRIVATE)
-            .getString("telemetry_for_"+dir.getName(),""));
+        voiceTimingState.setText(dir==null?"":"Разделение голосов\n"+getSharedPreferences(MagirDiarizationService.PREF,MODE_PRIVATE)
+            .getString("telemetry_for_"+dir.getName(),"Замеры появятся после запуска."));
         boolean has=MagirSessions.audio(dir).length>0;
         chooser.setText("📂 Выбрать запись ("+MagirSessions.all(this).length+")");
         selectedState.setText(dir==null?"Записей пока нет":MagirSessions.label(dir));
