@@ -25,6 +25,13 @@ public class SpeakerAlignmentTest {
         SpeakerAlignment.assign(0,2000,Arrays.asList(t(0,1100,"s1"),t(1100,1300,"s2"))));}
     @Test public void missingTimesStayUnknown(){assertEquals(SpeakerAlignment.UNKNOWN,
         SpeakerAlignment.assign(0,0,Collections.emptyList()));}
+    @Test public void diagnosticReasonsDoNotChangeConservativeLabels(){
+        assertEquals("no_acoustic_turn",SpeakerAlignment.decide(0,2000,Collections.emptyList()).reason);
+        assertEquals("unknown_acoustic",SpeakerAlignment.decide(0,2000,Arrays.asList(t(0,1500,"unknown"))).reason);
+        assertEquals("low_overlap",SpeakerAlignment.decide(0,2000,Arrays.asList(t(0,500,"s1"))).reason);
+        assertEquals("named",SpeakerAlignment.decide(0,2000,Arrays.asList(t(0,1500,"s1"))).reason);
+        assertEquals("multiple_acoustic",SpeakerAlignment.decide(0,2000,Arrays.asList(t(0,1500,"s1"),t(1000,2000,"s2"))).reason);
+    }
     @Test public void noFixedSpeakerCount(){assertEquals("s17",SpeakerAlignment.assign(100,1000,
         Arrays.asList(t(0,1000,"s17"))));}
 }

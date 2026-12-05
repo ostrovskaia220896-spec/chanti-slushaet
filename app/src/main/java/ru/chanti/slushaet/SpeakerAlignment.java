@@ -25,8 +25,15 @@ final class SpeakerAlignment {
      * A second material speaker means the text cannot safely be assigned
      * as a whole. Never infer words for a particular speaker.
      */
+    static final class Decision {
+        final String speaker,reason;
+        Decision(String speaker,String reason){this.speaker=speaker;this.reason=reason;}
+    }
     static String assign(long start,long end,List<Turn> turns){
-        if(start<0||end<=start||turns==null)return UNKNOWN;
+        return decide(start,end,turns).speaker;
+    }
+    static Decision decide(long start,long end,List<Turn> turns){
+        if(start<0||end<=start||turns==null)return new Decision(UNKNOWN,"invalid_time");
         Map<String,List<long[]>> bySpeaker=new HashMap<>();
         for(Turn t:turns){
             long a=Math.max(start,t.startMs), b=Math.min(end,t.endMs);
@@ -50,14 +57,14 @@ final class SpeakerAlignment {
             if(share>best){second=best;best=share;winner=e.getKey();}
             else if(share>second)second=share;
         }
-        if(second>=0.20)return MULTIPLE;
+        if(second>=0.20)return new Decision(MULTIPLE,"multiple_acoustic");
         // Unknown acoustic speech is evidence too: never discard it to make a
         // neighbouring named speaker appear to cover the entire dialogue.
-        if(unknown>=0.20)return UNKNOWN;
-        if(best>=0.65)return winner;
+        if(unknown>=0.20)return new Decision(UNKNOWN,"unknown_acoustic");
+        if(best>=0.65)return new Decision(winner,"named");
         // Whisper windows can include trailing silence. Permit a single strong
         // isolated voice covering half the window, but not another speaker.
-        if(best>=0.50&&best*duration>=350&&second==0&&unknown==0)return winner;
-        return UNKNOWN;
+        if(best>=0.50&&best*duration>=350&&second==0&&unknown==0)return new Decision(winner,"named");
+        return new Decision(UNKNOWN,bySpeaker.isEmpty()?"no_acoustic_turn":"low_overlap");
     }
 }

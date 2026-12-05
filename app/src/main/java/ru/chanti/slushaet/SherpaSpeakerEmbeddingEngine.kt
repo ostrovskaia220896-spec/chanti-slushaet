@@ -20,6 +20,16 @@ class SherpaSpeakerEmbeddingEngine(
     private val onCheckpoint: (() -> Unit)? = null
 ) : Closeable {
     private val extractor: SpeakerEmbeddingExtractor
+    private val turnCache = HashMap<Pair<Int,Int>, FloatArray?>()
+    fun beginPart() { turnCache.clear() }
+    private fun computeRange(samples: FloatArray,start: Int,end: Int): FloatArray? {
+        val key=start to end
+        if(turnCache.containsKey(key))return turnCache[key]
+        return compute(samples.copyOfRange(start,end)).also { turnCache[key]=it }
+    }
+    fun eligibleTurn(samples: FloatArray,turn: DetectedSpeakerTurn,all: List<DetectedSpeakerTurn>): Boolean =
+        turn.endMs-turn.startMs>=1000L && turn.startMs>=0 &&
+            turn.endMs<=samples.size/16L && !overlapsAnotherSpeaker(turn,all)
 
     init {
         require(modelFile.isFile && modelFile.length() > 0L) { "Speaker embedding model is missing" }
@@ -62,8 +72,7 @@ class SherpaSpeakerEmbeddingEngine(
                 val maxEnd = start + maxSecondsPerEmbedding * 16000
                 val end = (turn.endMs * 16L).toInt().coerceIn(start, minOf(sampleCount, maxEnd))
                 if (end - start < 16000) continue
-                val segment = samples.copyOfRange(start, end)
-                compute(segment)?.let { vectors.add(it) }
+                computeRange(samples,start,end)?.let { vectors.add(it) }
             }
             result[speakerId] = vectors
         }
@@ -102,11 +111,10 @@ class SherpaSpeakerEmbeddingEngine(
 
     fun extractTurnEvidence(samples: FloatArray, turn: DetectedSpeakerTurn,
                             all: List<DetectedSpeakerTurn>): List<FloatArray> {
-        if(turn.endMs-turn.startMs<1000L || turn.startMs<0 ||
-            turn.endMs>samples.size/16L || overlapsAnotherSpeaker(turn,all))return emptyList()
+        if(!eligibleTurn(samples,turn,all))return emptyList()
         val start=(turn.startMs*16).toInt()
         val end=minOf((turn.endMs*16).toInt(),start+64000)
-        return listOfNotNull(compute(samples.copyOfRange(start,end)))
+        return listOfNotNull(computeRange(samples,start,end))
     }
 
     private fun compute(samples: FloatArray): FloatArray? {

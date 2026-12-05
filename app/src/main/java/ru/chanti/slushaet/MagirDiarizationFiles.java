@@ -46,6 +46,7 @@ final class MagirDiarizationFiles {
         if(parts.length!=speakerFiles.length)throw new IllegalArgumentException("Part count mismatch");
         File temporary=new File(destination.getParentFile(),destination.getName()+".tmp");
         int suspiciousCount=0;
+        java.util.Map<String,Integer> quality=new java.util.HashMap<>();
         try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(
                 new FileOutputStream(temporary,false),StandardCharsets.UTF_8))){
             out.write("МИРЫ МАГИРА — черновая расшифровка с автоматическим разделением голосов\n");
@@ -102,13 +103,17 @@ final class MagirDiarizationFiles {
                         long end=item.optLong("endMs",-1L);
                         boolean suspicious=detected[i]||hasRepetitionFlag(item);
                         String speaker="unknown";
-                        if(!suspicious&&start>=0&&end>start)
-                            speaker=SpeakerAlignment.assign(
+                        String reason=suspicious?"whisper_repetition":"invalid_time";
+                        if(!suspicious&&start>=0&&end>start){
+                            SpeakerAlignment.Decision decision=SpeakerAlignment.decide(
                                 whisperOffset+start,whisperOffset+end,turns);
+                            speaker=decision.speaker;reason=decision.reason;
+                        }
                         // Whisper sometimes emits two dialogue turns in one segment.
                         // Without word timestamps, mark the ambiguity rather than invent a split.
                         if(!suspicious&&text.matches("(?s)^\\s*[-—–].*\\s[-—–]\\s+.+")&&!"unknown".equals(speaker))
-                            speaker="multiple";
+                            {speaker="multiple";reason="dialogue_ambiguity";}
+                        quality.merge(reason,1,Integer::sum);
                         String time=start>=0?clock(whisperOffset+start):"время не определено";
                         if(suspicious){
                             suspiciousCount++;
@@ -148,6 +153,14 @@ final class MagirDiarizationFiles {
             }
             out.write("Контроль качества: обнаружено подозрительных фрагментов Whisper — "+suspiciousCount+". ");
             out.write("Это предупреждение, а не автоматическое удаление текста: проверь исходное аудио.\n");
+            out.write("Диагностика голосов (реплики с временными отметками, не оценка точности):\n");
+            out.write("Голос назначен: "+quality.getOrDefault("named",0)
+                +" · неизвестный акустический голос: "+quality.getOrDefault("unknown_acoustic",0)
+                +" · нет совпадающего речевого интервала: "+quality.getOrDefault("no_acoustic_turn",0)
+                +" · недостаточное пересечение: "+quality.getOrDefault("low_overlap",0)
+                +" · несколько голосов: "+(quality.getOrDefault("multiple_acoustic",0)+quality.getOrDefault("dialogue_ambiguity",0))
+                +" · некорректное время: "+quality.getOrDefault("invalid_time",0)
+                +" · подозрительный текст: "+quality.getOrDefault("whisper_repetition",0)+"\n");
         }catch(Exception error){
             temporary.delete();
             throw error;

@@ -49,6 +49,7 @@ class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
         val wave = WaveReader.readWave(wavFile.absolutePath)
         require(wave.sampleRate == 16000) { "Expected 16 kHz mono WAV" }
         val samples = wave.samples
+        embeddings.beginPart()
         onStage?.invoke("разделение речи Sherpa")
         val localTurns = diarizer.process(samples)
         onStage?.invoke("вычисление голосовых признаков")
@@ -77,7 +78,8 @@ class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
         val labels=localTurns.map{resolved[it.speakerId]?:"unknown"}.toMutableList()
         if(matcher!=null){
             // Bounded extra inference per five-minute part, longest clean unknown turns first.
-            val retry=localTurns.indices.filter{labels[it]=="unknown"}
+            val retry=localTurns.indices.filter{labels[it]=="unknown"&&
+                embeddings.eligibleTurn(samples,localTurns[it],localTurns)}
                 .sortedByDescending{localTurns[it].endMs-localTurns[it].startMs}.take(24)
             for(i in retry){
                 if(Thread.currentThread().isInterrupted)throw InterruptedException()
