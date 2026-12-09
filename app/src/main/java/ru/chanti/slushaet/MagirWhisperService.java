@@ -36,6 +36,8 @@ public final class MagirWhisperService extends Service {
     private static volatile boolean processRunning=false;
     private volatile boolean running=false;
     private volatile boolean timedOut=false;
+    private volatile boolean voiceStage=false;
+    private volatile boolean userStopped=false;
     private String runningSession="";
     private String automaticSession="";
     private Thread worker;
@@ -140,7 +142,9 @@ public final class MagirWhisperService extends Service {
 
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         if(intent!=null&&STOP.equals(intent.getAction())){
+            userStopped=true;
             MagirRecovery.stopped(p());
+            if(voiceStage)MagirRecovery.stopped(getSharedPreferences(MagirDiarizationService.PREF,MODE_PRIVATE));
             ArrayList<String> queue=readQueue(this);
             for(String name:queue)setSessionStatus(name,"Очередь отменена пользователем.");
             writeQueue(new ArrayList<>());
@@ -211,6 +215,7 @@ public final class MagirWhisperService extends Service {
                 continue;
             }
             runningSession=name;
+            userStopped=false;
             MagirRecovery.started(p(),name,name.equals(automaticSession));
             automaticSession="";
             running=true;
@@ -361,7 +366,16 @@ public final class MagirWhisperService extends Service {
             endPart();
             if(engine!=null)try{engine.close();}catch(Exception ignored){}
             telemetry.close();telemetry.save(timedOut?"Остановлено: лимит фоновой службы Android":result);
-            main.post(()->finishCurrent(dir));
+            try{
+                if("Готово".equals(result)&&MagirAutoVoices.shouldRun(this,dir,
+                    timedOut||userStopped||Thread.currentThread().isInterrupted())){
+                    voiceStage=true;
+                    try{
+                        MagirDiarizationService.runEmbedded(this,dir,
+                            message->status("Голоса · "+message),()->timedOut||userStopped);
+                    }finally{voiceStage=false;}
+                }
+            }finally{main.post(()->finishCurrent(dir));}
         }
     }
 
@@ -413,10 +427,11 @@ public final class MagirWhisperService extends Service {
     @Override public void onTimeout(int startId,int fgsType){
         timedOut=true;
         endPart();
-        boolean resume=MagirRecovery.request(p(),runningSession,false);
+        SharedPreferences target=voiceStage?getSharedPreferences(MagirDiarizationService.PREF,MODE_PRIVATE):p();
+        boolean resume=MagirRecovery.request(target,runningSession,false);
         String message="Достигнут лимит фоновой обработки Android. Готовые части сохранены."
             +(resume?" Продолжу при открытии приложения.":" Можно продолжить вручную.");
-        p().edit().putString("status",message).putString("status_for_"+runningSession,message).commit();
+        target.edit().putString("status",message).putString("status_for_"+runningSession,message).commit();
         if(worker!=null)worker.interrupt();
         releaseWakeLock();stopForeground(true);stopSelf();
     }

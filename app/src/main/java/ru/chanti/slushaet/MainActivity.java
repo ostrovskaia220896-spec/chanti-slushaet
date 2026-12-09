@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
     private TextView magirState,asrState,selectedState,diarizationState,voiceProfileState;
     private boolean profileImporting=false;
     private TextView speedState,thermalState,voiceTimingState;
-    private Button speedMode,voiceSpeedMode,consentMode;
+    private Button speedMode,voiceSpeedMode,consentMode,autoVoiceMode;
     private TextView consentState;
     private Button listen,record,transcribe,diarize,zip,txt,speakerTxt,chooser;
     private File pendingExportSession;
@@ -164,6 +164,10 @@ public final class MainActivity extends Activity {
         voiceProfileState=text("",13,SUB,false);magir.addView(voiceProfileState,space(6));
         voiceSpeedMode=button("Нагрузка разделения голосов",false,v->chooseVoiceSpeedMode());
         magir.addView(voiceSpeedMode,space(8));
+        autoVoiceMode=button("Автоматически различать голоса",false,v->{
+            MagirAutoVoices.enabled(this,!MagirAutoVoices.enabled(this));update();
+        });
+        magir.addView(autoVoiceMode,space(8));
         diarize=button("👥 Различить голоса",false,v->startDiarizationWithConsent());
         magir.addView(diarize,space(12));
         diarizationState=text("",13,SUB,false);magir.addView(diarizationState,space(7));
@@ -706,6 +710,7 @@ public final class MainActivity extends Activity {
         consentState.setText(consent?"Постоянный состав: "+VoiceProfileStore.summary(this)+". Начинай только при действующем согласии всех.":"Перед началом — подтверждение согласия участников.");
         consentMode.setText(consent?"Сбросить согласие постоянного состава":"Запомнить согласие постоянного состава");
         consentMode.setEnabled(!r);
+        autoVoiceMode.setText(MagirAutoVoices.enabled(this)?"✓ Голоса автоматически после Whisper":"○ Голоса вручную после Whisper");
         voiceSpeedMode.setText("⚡ Голоса: "+(getSharedPreferences("magir_performance",MODE_PRIVATE).getInt("speaker_threads",1)==2?"2 потока":"1 поток (экономично)"));
         int finished=recordPrefs().getInt("chunks_completed",0);
         String lastError=recordPrefs().getString("last_error","");
@@ -754,7 +759,7 @@ public final class MainActivity extends Activity {
             diarized!=null&&diarized.isFile()?"↻ Повторить разделение голосов":"👥 Различить голоса");
         voiceProfileState.setText(profileImporting?"Импорт образца…":
             "Образцы: "+VoiceProfileStore.count(this)+"/3 · "+VoiceProfileStore.summary(this));
-        diarize.setEnabled(has&&done&&timed&&!currentRecording&&!diarBusy&&!profileImporting);
+        diarize.setEnabled(has&&done&&timed&&!currentRecording&&!diarBusy&&!busy&&!profileImporting);
         speakerTxt.setEnabled(diarized!=null&&diarized.isFile()&&diarized.length()>0);
         zip.setEnabled((has||MagirSessions.pendingAudioCount(dir)>0)&&!currentRecording);
         txt.setEnabled(MagirSessions.transcript(dir)!=null);
