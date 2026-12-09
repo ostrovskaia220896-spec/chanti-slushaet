@@ -191,7 +191,7 @@ public final class MagirDiarizationService extends Service {
     /** Run the same speaker worker inside the already-running Whisper foreground service.
      * Caller closes Whisper's native model first; never start a second foreground service. */
     static void runEmbedded(Context context,File dir,java.util.function.Consumer<String> notify,
-                            java.util.function.BooleanSupplier aborted){
+                            java.util.function.BooleanSupplier aborted,java.util.function.BooleanSupplier timedOut){
         if(aborted.getAsBoolean()||Thread.currentThread().isInterrupted())return;
         SharedPreferences p=prefs(context);
         String name=dir.getName();
@@ -211,9 +211,13 @@ public final class MagirDiarizationService extends Service {
             status.accept(message);
         };
         try{
-            if(!aborted.getAsBoolean())process(context,dir,false,status,stage,aborted);
+            if(!aborted.getAsBoolean())process(context,dir,false,status,stage,timedOut);
         }finally{
-            if(!aborted.getAsBoolean())MagirRecovery.finished(p);
+            if(!timedOut.getAsBoolean())MagirRecovery.finished(p);
+            if(aborted.getAsBoolean()&&!timedOut.getAsBoolean()){
+                String message="Разделение остановлено пользователем. Контрольные точки сохранены.";
+                p.edit().putString("status",message).putString("status_for_"+name,message).commit();
+            }
             p.edit().putBoolean("running",false).remove("active_session").commit();
             processRunning=false;
         }

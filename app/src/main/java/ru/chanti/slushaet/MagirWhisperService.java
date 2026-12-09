@@ -372,7 +372,7 @@ public final class MagirWhisperService extends Service {
                     voiceStage=true;
                     try{
                         MagirDiarizationService.runEmbedded(this,dir,
-                            message->status("Голоса · "+message),()->timedOut||userStopped);
+                            message->status("Голоса · "+message),()->timedOut||userStopped,()->timedOut);
                     }finally{voiceStage=false;}
                 }
             }finally{main.post(()->finishCurrent(dir));}
