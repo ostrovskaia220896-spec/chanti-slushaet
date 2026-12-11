@@ -21,6 +21,14 @@ final class ProcessingTelemetry implements AutoCloseable {
     private final SharedPreferences prefs;
     private final String key,totalKey;
     private final ProcessingTotals previous;
+    private java.io.File diagnosticFile;
+    private long lastDiagnostic;
+    private int lastTemp=-999,lastThermal=-999,lastPlug=-999,lastBattery=-999;
+    private boolean lastScreen,lastCooling;
+    private volatile String diagnosticStage="setup";
+    private volatile int diagnosticThreads=0;
+    private String lastStage="";
+    private int lastThreads=-1;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final long start=SystemClock.elapsedRealtime();
     private final long wall=System.currentTimeMillis();
@@ -32,7 +40,7 @@ final class ProcessingTelemetry implements AutoCloseable {
     private volatile long computeMs=0;
     private volatile int completed=0;
     private final Runnable tick=new Runnable(){
-        public void run(){if(closed)return; sample(); saveRunning(); if(!closed)handler.postDelayed(this,10000);}
+        public void run(){if(closed)return; sample(); writeDiagnostic(false); saveRunning(); if(!closed)handler.postDelayed(this,10000);}
     };
     ProcessingTelemetry(Context c, SharedPreferences p, String session){
         this(c,p,session,false);
@@ -47,6 +55,32 @@ final class ProcessingTelemetry implements AutoCloseable {
         return new ProcessingTotals(p.getInt(prefix+"_runs",0),p.getInt(prefix+"_parts",0),
             p.getLong(prefix+"_audio",0),p.getLong(prefix+"_compute",0),
             p.getLong(prefix+"_elapsed",0),p.getLong(prefix+"_cooling",0),p.getInt(prefix+"_max",-1));
+    }
+    synchronized void diagnostics(java.io.File dir,String filename){
+        diagnosticFile=new java.io.File(dir,filename);
+        writeDiagnostic(true);
+    }
+    void diagnosticStage(String stage,int threads){diagnosticStage=stage;diagnosticThreads=threads;}
+    private synchronized void writeDiagnostic(boolean force){
+        if(diagnosticFile==null)return;
+        long now=SystemClock.elapsedRealtime();
+        try{
+            Intent b=context.registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int temp=b==null?-1:b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-1);
+            int plug=b==null?-1:b.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1);
+            int battery=b==null?-1:b.getIntExtra(BatteryManager.EXTRA_LEVEL,-1);
+            int th=thermal(context);
+            PowerManager pm=(PowerManager)context.getSystemService(Context.POWER_SERVICE);
+            boolean screen=pm!=null&&pm.isInteractive(),cooling=coolingSince!=0;
+            if(!force&&now-lastDiagnostic<60000&&Math.abs(temp-lastTemp)<10&&th==lastThermal&&plug==lastPlug&&battery==lastBattery&&screen==lastScreen&&cooling==lastCooling&&diagnosticStage.equals(lastStage)&&diagnosticThreads==lastThreads)return;
+            // Bound diagnostics to 2 MB; no audio, text or personal identifiers.
+            if(diagnosticFile.length()>2_000_000L)return;
+            try(java.io.FileWriter w=new java.io.FileWriter(diagnosticFile,true)){
+                if(diagnosticFile.length()==0)w.write("epoch_ms,run_elapsed_ms,battery_tenths_c,android_thermal,plugged,battery_level,screen_on,cooling,stage,threads\\n");
+                w.write(System.currentTimeMillis()+","+(now-start)+","+temp+","+th+","+plug+","+battery+","+screen+","+cooling+","+diagnosticStage.replaceAll("[^a-zA-Z0-9_ -]","_")+","+diagnosticThreads+"\\n");
+            }
+            lastDiagnostic=now;lastTemp=temp;lastThermal=th;lastPlug=plug;lastBattery=battery;lastScreen=screen;lastCooling=cooling;lastStage=diagnosticStage;lastThreads=diagnosticThreads;
+        }catch(Exception ignored){}
     }
     static int temperature(Context c){
         try{
@@ -78,6 +112,11 @@ final class ProcessingTelemetry implements AutoCloseable {
             return Math.min(max,4);
         return max;
     }
+    static int speakerThreads(int ceiling,int current,int batteryTenths,int systemThermal){
+        if(ceiling<2||batteryTenths>=390||systemThermal>=PowerManager.THERMAL_STATUS_MODERATE)return 1;
+        if(current==1&&(batteryTenths<0||batteryTenths>375||systemThermal>=PowerManager.THERMAL_STATUS_LIGHT))return 1;
+        return 2;
+    }
     synchronized long coolingElapsed(){
         return coolingMs+(coolingSince==0?0:Math.max(0,SystemClock.elapsedRealtime()-coolingSince));
     }
@@ -91,12 +130,13 @@ final class ProcessingTelemetry implements AutoCloseable {
         sample();
         if(!hot(temperature(context),thermal(context)))return;
         startCooling(SystemClock.elapsedRealtime());
+        writeDiagnostic(true);
         try{
             while(!cooled(temperature(context),thermal(context))){
                 sample();saveRunning();status.accept("Охлаждение · "+current(context)+" · продолжу автоматически");
                 Thread.sleep(15000);
             }
-        }finally{endCooling();saveRunning();}
+        }finally{endCooling();writeDiagnostic(true);saveRunning();}
     }
     synchronized void part(long audio,long work){audioMs+=audio;computeMs+=Math.max(0,work);completed++;sample();saveRunning();}
     private static String duration(long ms){
@@ -124,5 +164,5 @@ final class ProcessingTelemetry implements AutoCloseable {
             .putLong(totalKey+"_elapsed",total.elapsed).putLong(totalKey+"_cooling",total.cooling)
             .putInt(totalKey+"_max",total.maxTemp).apply();
     }
-    @Override public synchronized void close(){closed=true;handler.removeCallbacks(tick);sample();}
+    @Override public synchronized void close(){closed=true;handler.removeCallbacks(tick);sample();writeDiagnostic(true);}
 }

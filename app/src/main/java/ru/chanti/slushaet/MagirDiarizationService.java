@@ -227,6 +227,7 @@ public final class MagirDiarizationService extends Service {
         File[] temporary=new File[parts.length];
         File[] finalFiles=new File[parts.length];
         ProcessingTelemetry telemetry=new ProcessingTelemetry(context,prefs(context),dir.getName(),newPass);
+        telemetry.diagnostics(dir,"thermal_voices.csv");
         String result="Прервано";
         try{
             telemetry.awaitCool(status);
@@ -247,7 +248,8 @@ public final class MagirDiarizationService extends Service {
             SpeakerCheckpoints checkpoints=new SpeakerCheckpoints(context,dir,parts);
             telemetry.awaitCool(status);
             int preferred=context.getSharedPreferences("magir_performance",Context.MODE_PRIVATE).getInt("speaker_threads",1);
-            final int threads=preferred==2?2:1;
+            int threads=ProcessingTelemetry.speakerThreads(preferred,2,ProcessingTelemetry.temperature(context),ProcessingTelemetry.thermal(context));
+            telemetry.diagnosticStage("voice_setup",threads);
             prefs(context).edit().putInt("speaker_threads_for_"+dir.getName(),threads).apply();
             stage.accept("Инициализация моделей Sherpa · "+threads+" поток(а)");
             try(MagirSpeakerDiarizationPipeline pipeline=
@@ -285,6 +287,10 @@ public final class MagirDiarizationService extends Service {
                     telemetry.awaitCool(status);
                     long partStart=android.os.SystemClock.elapsedRealtime();
                     final long coolingBefore=telemetry.coolingElapsed();
+                    int nextThreads=ProcessingTelemetry.speakerThreads(preferred,threads,ProcessingTelemetry.temperature(context),ProcessingTelemetry.thermal(context));
+                    if(nextThreads!=threads){pipeline.setThreads(nextThreads);threads=nextThreads;}
+                    prefs(context).edit().putInt("speaker_threads_for_"+dir.getName(),threads).apply();
+                    telemetry.diagnosticStage("voice_part_"+partNumber,threads);
                     stage.accept("Часть "+partNumber+" из "+parts.length+": преобразование аудио");
                     File wav=MagirWavConverter.convert(part,context.getCacheDir());
                     try{

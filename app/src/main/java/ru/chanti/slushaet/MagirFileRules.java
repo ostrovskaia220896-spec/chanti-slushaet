@@ -29,8 +29,9 @@ final class MagirFileRules {
         if(!isCompleteAudio(name))throw new IllegalArgumentException("Not a completed Magir audio part");
         return name.substring(0,name.length()-4)+".whisper.json";
     }
+    static boolean isThermalLog(String name){return "thermal_whisper.csv".equals(name)||"thermal_voices.csv".equals(name);}
     static boolean isSafeImportEntry(String name){
-        return isCompleteAudio(name)||isPendingAudio(name)||isPartTranscript(name)||isTimedSegments(name)||isSpeakerTurns(name)||isDiarizedTranscript(name)
+        return isCompleteAudio(name)||isPendingAudio(name)||isPartTranscript(name)||isTimedSegments(name)||isSpeakerTurns(name)||isDiarizedTranscript(name)||isThermalLog(name)
             ||"transcript_whisper_ru.txt".equals(name)
             ||"transcript_imported_ru.txt".equals(name);
     }

@@ -30,63 +30,45 @@ final class VideoStore {
         return "Видео";
     }
 
-    // Only media-session notifications (not recommendations, chats or marketing).
-    static synchronized void onMediaNotification(Context ctx,String pkg,Notification n){
-        if(!TrackStore.active(ctx)||!isVideo(pkg)||n==null||n.extras==null)return;
-        Bundle extras=n.extras;
-        boolean media=extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
-            ||Notification.CATEGORY_TRANSPORT.equals(n.category);
-        if(!media)return;
-        CharSequence title=extras.getCharSequence(Notification.EXTRA_TITLE);
-        if(title==null)return;
-        String value=title.toString().trim();
-        if(isGeneric(value)||value.equals(sourceName(pkg)))return;
-        p(ctx).edit().putString("hint_package",pkg).putString("hint_title",value).apply();
+    // Titles from old notifications cannot identify a new media session reliably.
+    static void onMediaNotification(Context ctx,String pkg,Notification n){}
+    private static final java.util.Map<Object,Observed> live=new java.util.HashMap<>();
+    private static final java.util.Set<Object> seen=new java.util.HashSet<>();
+    private static long lastScan=0;
+    private static final class Observed {
+        final String app,title;final boolean playing;
+        Observed(String app,String title,boolean playing){this.app=app;this.title=title;this.playing=playing;}
     }
-
-    private static boolean isGeneric(String title){
-        return title==null||title.trim().isEmpty()
-            ||title.equalsIgnoreCase("Название не передано плеером")
-            ||title.equalsIgnoreCase("Unknown")
-            ||title.equalsIgnoreCase("VK Видео")||title.equalsIgnoreCase("VK Video")
-            ||title.equalsIgnoreCase("YouTube")
-            ||title.equalsIgnoreCase("Кинопоиск")
-            ||title.equalsIgnoreCase("Иви");
+    static synchronized void reset(){live.clear();seen.clear();lastScan=0;}
+    static synchronized void beginScan(){seen.clear();}
+    static synchronized void endScan(){
+        live.keySet().retainAll(seen);
+        lastScan=android.os.SystemClock.elapsedRealtime();
     }
-
-    static synchronized void observed(Context ctx,String pkg,String title,boolean playing){
-        if(!TrackStore.active(ctx)||!isVideo(pkg))return;
-        SharedPreferences s=p(ctx);
-        String name=sourceName(pkg);
-        title=title==null?"":title.trim();
-        if(isGeneric(title)){
-            if(pkg.equals(s.getString("hint_package","")))
-                title=s.getString("hint_title","");
-
-        }
-        if(isGeneric(title)){
-            // No meaningful public media title; do not add a fake title to history.
-            boolean changed=!pkg.equals(s.getString("package",""))||!s.getString("title","").isEmpty()||
-                playing!=s.getBoolean("playing",false);
-            s.edit().putString("package",pkg).putString("title","").putString("app",name)
-               .putBoolean("playing",playing)
-               .putString("status","Название не опубликовано медиаплеером").apply();
-            if(changed)log(ctx,name,"Название не опубликовано медиаплеером",playing);
-            return;
-        }
-        if(pkg.equals(s.getString("package",""))
-          &&title.equals(s.getString("title",""))
-          &&playing==s.getBoolean("playing",false))return;
-        s.edit().putString("package",pkg).putString("title",title)
-           .putBoolean("playing",playing).putString("app",name)
-           .putString("status","").apply();
-        log(ctx,name,title,playing);
+    static boolean shouldLog(boolean observedPlaying,boolean wasPlaying,boolean playing,boolean titleChanged){
+        // A paused session on first discovery is NOT a viewing event.
+        return playing?(!observedPlaying||!wasPlaying||titleChanged):
+            observedPlaying&&wasPlaying&&!titleChanged;
+    }
+    static synchronized void observed(Context ctx,Object token,String pkg,String title,boolean playing){
+        if(!isVideo(pkg)||token==null)return;
+        seen.add(token);
+        String app=sourceName(pkg);
+        String value=title==null?"":title.trim();
+        if(value.isEmpty()||value.equalsIgnoreCase("Unknown")||value.equalsIgnoreCase(app))
+            value="Название не опубликовано медиаплеером";
+        Observed before=live.get(token);
+        boolean changed=before!=null&&!before.title.equals(value);
+        if(shouldLog(before!=null,before!=null&&before.playing,playing,changed))
+            log(ctx,app,value,playing);
+        if(playing||(before!=null&&!changed))live.put(token,new Observed(app,value,playing));
+        else live.remove(token);
     }
     private static void log(Context ctx,String name,String title,boolean playing){
         SharedPreferences s=p(ctx);
         try{
             JSONObject e=new JSONObject();
-            e.put("at",System.currentTimeMillis());
+            e.put("at",System.currentTimeMillis());e.put("schema",2);
             e.put("app",name);e.put("title",title);e.put("playing",playing);
             JSONArray before=new JSONArray(s.getString("log","[]"));
             JSONArray out=new JSONArray();out.put(e);
@@ -95,28 +77,27 @@ final class VideoStore {
         }catch(Exception ignored){}
     }
     static synchronized String current(Context ctx){
-        SharedPreferences s=p(ctx);
-        String name=s.getString("app","");
-        if(name.isEmpty())return "Видео пока не обнаружено";
-        String title=s.getString("title","");
-        if(title.isEmpty())title=s.getString("status","Название недоступно");
-        return name+": "+title+
-            (s.getBoolean("playing",false)?" · играет":" · пауза");
+        if(lastScan==0||android.os.SystemClock.elapsedRealtime()-lastScan>20000)
+            return "Активное видео не обнаружено";
+        for(Observed o:live.values())if(o.playing)return o.app+": "+o.title+" · играет";
+        return "Видео сейчас не воспроизводится";
     }
-    static synchronized String report(Context ctx){
-        SharedPreferences s=p(ctx);
+    static boolean inWindow(long at,long from,long to){return from>0&&at>=from&&at<=to;}
+    static synchronized String report(Context ctx,long from,long to){
         JSONArray list;
-        try{list=new JSONArray(s.getString("log","[]"));}catch(Exception e){return "";}
-        if(list.length()==0)return "\nВидеособытий нет.\n";
-        StringBuilder text=new StringBuilder("\nВидео, метаданные Android (не видеоряд):\n");
+        try{list=new JSONArray(p(ctx).getString("log","[]"));}catch(Exception e){return "";}
+        StringBuilder text=new StringBuilder();
         DateFormat f=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT);
         for(int i=list.length()-1;i>=0;i--){
-            JSONObject e=list.optJSONObject(i);if(e==null)continue;
+            JSONObject e=list.optJSONObject(i);if(e==null||!inWindow(e.optLong("at"),from,to))continue;
+            // Old RC10 entries may describe stale paused sessions; keep them in storage,
+            // but never repeat them in a new export.
+            if(e.optInt("schema",0)!=2)continue;
             text.append(f.format(new Date(e.optLong("at")))).append(" ")
                 .append(e.optBoolean("playing")?"▶ ":"⏸ ")
                 .append(e.optString("app")).append(": ").append(e.optString("title")).append("\n");
         }
-        return text.toString();
+        return text.length()==0?"":"\nВидео за выбранный период (метаданные плеера):\n"+text;
     }
     private VideoStore(){}
 }

@@ -270,6 +270,7 @@ public final class MagirWhisperService extends Service {
     private void run(File dir){
         WhisperEngine engine=null;
         ProcessingTelemetry telemetry=new ProcessingTelemetry(this,p(),dir.getName());
+        telemetry.diagnostics(dir,"thermal_whisper.csv");
         String result="Прервано";
         try{
             telemetry.awaitCool(this::status);
@@ -301,6 +302,7 @@ public final class MagirWhisperService extends Service {
                     String label="Whisper ("+engine.adaptThreads()+" потоков): "+partLabel;
                     final long coolingBefore=telemetry.coolingElapsed();
                     long partStart=android.os.SystemClock.elapsedRealtime();
+                    telemetry.diagnosticStage("wav_"+(i+1),engine.getThreads());
                     beginPart(label);
                     File wav=null;
                     try{
@@ -316,6 +318,7 @@ public final class MagirWhisperService extends Service {
                             endPart();
                             telemetry.awaitCool(this::status);
                             int n=activeEngine.adaptThreads();
+                            telemetry.diagnosticStage(inferenceStage[0].equals("распознавание")?"whisper":"whisper_retry",n);
                             beginPart("Whisper ("+n+" потоков): "+partLabel+" · "+inferenceStage[0]);
                             return n;
                         },stage->{inferenceStage[0]=stage;beginPart(partLabel+" · "+stage);});

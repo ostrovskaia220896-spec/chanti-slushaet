@@ -165,8 +165,14 @@ public final class TrackStore {
         s.append("Короткое прослушивание не обязательно означает, что песня не понравилась. ");
         s.append("Лайк подтверждается только если Яндекс Музыка передаёт рейтинг.\n\n");
         DateFormat fmt=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT);
+        long from=0,to=0;
         for(int i=0;i<ev.length();i++){
             JSONObject e=ev.optJSONObject(i);if(e==null)continue;
+            if("session_start".equals(e.optString("kind"))){
+                if(latestSession||from==0)from=e.optLong("at");
+                to=0;
+            }
+            if("session_stop".equals(e.optString("kind")))to=e.optLong("at");
             String kind=e.optString("kind"),label;
             switch(kind){
                 case "track_start":label="▶";break;
@@ -193,6 +199,7 @@ public final class TrackStore {
             if(!e.optString("note").isEmpty())s.append(" · ").append(e.optString("note"));
             s.append("\n");
         }
+        if(from>0)s.append(VideoStore.report(c,from,to>0?to:System.currentTimeMillis()));
         return s.toString();
     }
     static synchronized void recoverOutbox(Context c){

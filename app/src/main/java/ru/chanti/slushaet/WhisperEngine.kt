@@ -98,10 +98,15 @@ class WhisperEngine(private val ctx: Context, private val path: String) : AutoCl
                 // Two seconds of overlap on each side protects words near a cut.
                 val duration = (wav.length() - 44L) / 32L
                 val combined = mutableListOf<WhisperRepetitionGuard.Segment>()
+                val originalFlags = flags(original)
                 var coreStart = 0L
                 while (coreStart < duration) {
                     if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     val coreEnd = minOf(duration, coreStart + 60_000L)
+                    // Do not rerun already clean minutes of a five-minute fragment.
+                    if (!WhisperRepetitionGuard.needsRetryWindow(original.segments, originalFlags, coreStart, coreEnd)) {
+                        coreStart = coreEnd; continue
+                    }
                     val from = maxOf(0L, coreStart - 2_000L)
                     val to = minOf(duration, coreEnd + 2_000L)
                     onRetry?.accept("Повторная проверка Whisper: ${coreStart / 1000}–${coreEnd / 1000} с")

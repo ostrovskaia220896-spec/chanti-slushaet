@@ -196,7 +196,7 @@ public final class MainActivity extends Activity {
         MusicMonitorService.ensure(this);MediaScan.read(this);
     }
     private void toggleMusic(){
-        if(TrackStore.active(this)){TrackStore.stop(this);stopService(new Intent(this,MusicMonitorService.class));update();return;}
+        if(TrackStore.active(this)){TrackStore.stop(this);VideoStore.reset();stopService(new Intent(this,MusicMonitorService.class));update();return;}
         if(hasListener()){
             startMusic();update();return;
         }
@@ -214,7 +214,7 @@ public final class MainActivity extends Activity {
     private void copyDiary(){
         String msg="Чанти, это мой музыкальный дневник. Музыка обсуждается В ЭТОМ чате. " +
             "Быстрое переключение не равно дизлайку. Не выдумывай слова песен.\n\n" +
-            TrackStore.report(this)+"\n"+VideoStore.report(this);
+            TrackStore.report(this);
         if(msg.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>200000){
             Toast.makeText(this,"Большой журнал — сохраняю историю в TXT вместо буфера обмена",Toast.LENGTH_LONG).show();
             saveMusicHistory();return;
@@ -610,7 +610,7 @@ public final class MainActivity extends Activity {
             new Thread(()->{
                 try(OutputStream out=getContentResolver().openOutputStream(location)){
                     if(out==null)throw new java.io.IOException("Файл недоступен");
-                    out.write((TrackStore.report(this,false)+"\n"+VideoStore.report(this)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.write(TrackStore.report(this,false).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     out.flush();
                     handler.post(()->Toast.makeText(this,"История сохранена",Toast.LENGTH_LONG).show());
                 }catch(Exception ex){handler.post(()->Toast.makeText(this,"Ошибка экспорта: "+ex.getMessage(),Toast.LENGTH_LONG).show());}
@@ -654,6 +654,7 @@ public final class MainActivity extends Activity {
                                 ||MagirFileRules.isTimedSegments(name)
                                 ||MagirFileRules.isSpeakerTurns(name)
                                 ||MagirFileRules.isDiarizedTranscript(name)
+                                ||MagirFileRules.isThermalLog(name)
                                 ||name.equals("transcript_whisper_ru.txt")
                                 ||name.equals("transcript_imported_ru.txt"));
                         if(all==null||all.length==0)throw new IllegalStateException("Нет файлов");
@@ -702,7 +703,7 @@ public final class MainActivity extends Activity {
             "Локальная очередь: "+TrackStore.outboxPending(this)+" событий":
             "Локальная очередь: ошибка сохранения ("+outboxError+")";
         musicStatus.setText(playbackStatus+"\n"+queueStatus);
-        videoStatus.setText(VideoStore.current(this));
+        videoStatus.setText(song.active?VideoStore.current(this):"Наблюдение выключено");
 
         boolean r=recording();
         record.setText(r?"■ Остановить запись «Магира»":"🎙 Начать запись «Магира»");

@@ -121,6 +121,17 @@ final class WhisperRepetitionGuard {
         return out;
     }
 
+    static boolean needsRetryWindow(List<Segment> original,boolean[] flags,long from,long to){
+        if(original.isEmpty())return true;
+        for(int i=0;i<original.size();i++){
+            if(!flags[i])continue;
+            Segment x=original.get(i);
+            if(x.startMs<0||x.endMs<=x.startMs)return true;
+            if(x.startMs<to&&x.endMs>from)return true;
+        }
+        return false;
+    }
+
     static boolean hasInternalLoop(String text) {
         String normalized = normalize(text);
         if (normalized.isEmpty()) return false;

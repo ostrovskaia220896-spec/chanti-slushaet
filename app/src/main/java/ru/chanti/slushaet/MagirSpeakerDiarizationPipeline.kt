@@ -10,20 +10,28 @@ import java.io.File
  * into one giant FloatArray and prevents per-part speaker numbering resets.
  */
 class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
-    segmentationModel: File,
-    embeddingModel: File,
+    private val segmentationModel: File,
+    private val embeddingModel: File,
     numThreads: Int = 2,
-    clusterThreshold: Float = 0.5f,
+    private val clusterThreshold: Float = 0.5f,
     identityThreshold: Float = 0.5f,
     identityAmbiguityMargin: Float = 0.06f,
-    onCheckpoint: (() -> Unit)? = null
+    private val onCheckpoint: (() -> Unit)? = null
 ) : Closeable {
-    private val diarizer = SherpaSpeakerDiarizer(
-        segmentationModel, embeddingModel, numThreads, clusterThreshold
-    )
-    private val embeddings = SherpaSpeakerEmbeddingEngine(
-        embeddingModel, numThreads, onCheckpoint = onCheckpoint
-    )
+    private var diarizer: SherpaSpeakerDiarizer? = null
+    private var embeddings: SherpaSpeakerEmbeddingEngine? = null
+    private var currentThreads = 0
+    init { setThreads(numThreads) }
+    fun setThreads(threads: Int) {
+        if(currentThreads==threads && diarizer!=null && embeddings!=null)return
+        // Release old models before allocating new ones. Fixed reference vectors remain.
+        close()
+        try {
+            diarizer=SherpaSpeakerDiarizer(segmentationModel,embeddingModel,threads,clusterThreshold)
+            embeddings=SherpaSpeakerEmbeddingEngine(embeddingModel,threads,onCheckpoint=onCheckpoint)
+            currentThreads=threads
+        } catch(e: Throwable) { close(); throw e }
+    }
     private val identities = SpeakerIdentityMatcher(
         identityThreshold, identityAmbiguityMargin
     )
@@ -37,7 +45,7 @@ class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
         val references=wavFiles.map { wav ->
             val wave=WaveReader.readWave(wav.absolutePath)
             require(wave.sampleRate==16000)
-            embeddings.extractReference(wave.samples)
+            requireNotNull(embeddings).extractReference(wave.samples)
         }
         fixed=FixedVoiceMatcher(references)
     }
@@ -49,9 +57,10 @@ class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
         val wave = WaveReader.readWave(wavFile.absolutePath)
         require(wave.sampleRate == 16000) { "Expected 16 kHz mono WAV" }
         val samples = wave.samples
+        val embeddings = requireNotNull(this.embeddings)
         embeddings.beginPart()
         onStage?.invoke("разделение речи Sherpa")
-        val localTurns = diarizer.process(samples)
+        val localTurns = requireNotNull(diarizer).process(samples)
         onStage?.invoke("вычисление голосовых признаков")
         val vectorsByLocalSpeaker = embeddings.extractByLocalSpeaker(samples, localTurns)
         onStage?.invoke("сопоставление голосов между частями")
@@ -109,10 +118,8 @@ class MagirSpeakerDiarizationPipeline @JvmOverloads constructor(
     }
 
     override fun close() {
-        try {
-            embeddings.close()
-        } finally {
-            diarizer.close()
-        }
+        val e=embeddings; val d=diarizer
+        embeddings=null;diarizer=null;currentThreads=0
+        try { e?.close() } finally { d?.close() }
     }
 }

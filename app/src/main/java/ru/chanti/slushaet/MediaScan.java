@@ -75,18 +75,19 @@ final class MediaScan {
         }
         hint=best;
     }
-    static synchronized void clearNotifications(){hint=null;sources.reset();}
-    static synchronized void resetSources(){sources.reset();}
+    static synchronized void clearNotifications(){hint=null;sources.reset();VideoStore.reset();}
+    static synchronized void resetSources(){sources.reset();VideoStore.reset();}
 
     static synchronized void read(Context ctx){
-        if(!TrackStore.active(ctx)){sources.reset();return;}
+        if(!TrackStore.active(ctx)){sources.reset();VideoStore.reset();return;}
         MediaSessionManager manager=(MediaSessionManager)ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
-        if(manager==null){TrackStore.lost(ctx);return;}
+        if(manager==null){VideoStore.reset();TrackStore.lost(ctx);return;}
         try{
             List<MediaController> all=manager.getActiveSessions(
                 new ComponentName(ctx,MusicListenerService.class));
             MediaController music=null;
             long bestScore=Long.MIN_VALUE;
+            VideoStore.beginScan();
             for(MediaController c:all){
                 String pkg=c.getPackageName();
                 // Never inspect metadata belonging to unrelated apps.
@@ -95,7 +96,7 @@ final class MediaScan {
                 PlaybackState ps=c.getPlaybackState();
                 boolean playing=ps!=null&&ps.getState()==PlaybackState.STATE_PLAYING;
                 if(VideoStore.isVideo(pkg)){
-                    VideoStore.observed(ctx,pkg,title(m),playing);
+                    VideoStore.observed(ctx,c.getSessionToken(),pkg,title(m),playing&&ps.getPlaybackSpeed()>0f);
                     continue;
                 }
                 if(!yandex(pkg))continue;
@@ -114,6 +115,7 @@ final class MediaScan {
                 if(notificationTitle)score+=1L<<49;
                 if(music==null||score>bestScore){music=c;bestScore=score;}
             }
+            VideoStore.endScan();
             // A media notification can point at a controller absent from the active list.
             if(hint!=null&&hint.token!=null&&music==null){
                 try{
@@ -149,10 +151,10 @@ final class MediaScan {
                 m.getRating(MediaMetadata.METADATA_KEY_USER_RATING):null;
             TrackStore.onMusic(ctx,t,a,state.getState()==PlaybackState.STATE_PLAYING,rating);
         }catch(SecurityException error){
-            TrackStore.lost(ctx);
+            VideoStore.reset();TrackStore.lost(ctx);
             android.util.Log.w("MediaScan","Notification listener access unavailable",error);
         }catch(RuntimeException error){
-            TrackStore.lost(ctx);
+            VideoStore.reset();TrackStore.lost(ctx);
             android.util.Log.w("MediaScan","Media metadata unavailable",error);
         }
     }
