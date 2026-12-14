@@ -1,0 +1,22 @@
+name: Music endpoint smoke test
+on:
+  push:
+    branches: [release-1.0-dev]
+    paths:
+      - '.github/workflows/music-endpoint-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify HTTPS health and authentication boundary
+        run: |
+          set -eu
+          base=https://chanti-music-diary.ostrovskaia220896.workers.dev
+          curl --fail --silent --show-error --max-time 25 "$base/health" -o health.json
+          python3 -c 'import json; d=json.load(open("health.json")); assert d["ok"] and d["service"]=="chanti-music-diary"'
+          code=$(curl --silent --show-error --max-time 25 -o unauthorized.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data '{"events":[]}' "$base/v1/events")
+          test "$code" = 401
+          echo "HTTPS and unauthenticated write rejection passed"
