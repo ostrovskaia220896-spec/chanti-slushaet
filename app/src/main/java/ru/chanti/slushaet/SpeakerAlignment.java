@@ -65,6 +65,17 @@ final class SpeakerAlignment {
         // Whisper windows can include trailing silence. Permit a single strong
         // isolated voice covering half the window, but not another speaker.
         if(best>=0.50&&best*duration>=350&&second==0&&unknown==0)return new Decision(winner,"named");
+        // A single named voice on both edges of an interval, with an internal pause.
+        // Do not fill gaps where another voice or an unknown acoustic interval exists.
+        if(best>=0.35&&best*duration>=650&&second==0&&unknown==0){
+            List<long[]> ranges=bySpeaker.get(winner);
+            if(ranges!=null&&ranges.size()>=2){
+                long[] first=ranges.get(0),last=ranges.get(ranges.size()-1);
+                long tolerance=Math.min(250L,(end-start)/8);
+                if(first[0]-start<=tolerance&&end-last[1]<=tolerance&&last[0]>first[1])
+                    return new Decision(winner,"named");
+            }
+        }
         return new Decision(UNKNOWN,bySpeaker.isEmpty()?"no_acoustic_turn":"low_overlap");
     }
 }

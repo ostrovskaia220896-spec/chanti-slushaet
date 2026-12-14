@@ -190,6 +190,7 @@ class WhisperEngine(private val ctx: Context, private val path: String) : AutoCl
         // Local times are relative to the audio part; offset is accumulated session audio time.
         val data = JSONObject().put("schema", 1)
             .put("offsetMs", Math.round(offsetSeconds * 1000.0))
+            .put("modelFile", File(path).name)
             .put("segments", spans).put("untimedText", untimed)
             .put("untimedQualityFlags", untimedFlags)
             .put("suspectedRepetitionSegments", repeated.count { it })

@@ -73,6 +73,28 @@ public final class MagirWhisperService extends Service {
         }catch(Exception ignored){}
         return out;
     }
+    static String queueSummary(Context c){
+        SharedPreferences w=prefs(c),v=c.getSharedPreferences(MagirDiarizationService.PREF,0);
+        String active=w.getString("active_session",""),voice=v.getString("active_session","");
+        StringBuilder b=new StringBuilder("ОБРАБОТКА ВСЕХ ЗАПИСЕЙ");
+        if(!voice.isEmpty()&&v.getBoolean("running",false)){
+            File d=MagirSessions.find(c,voice);
+            b.append("\nГолоса · ").append(d==null?voice:MagirSessions.label(d))
+                .append("\n").append(v.getString("status_for_"+voice,"Подготовка"));
+        }else if(!active.isEmpty()&&w.getBoolean("running",false)){
+            File d=MagirSessions.find(c,active);
+            b.append("\nWhisper · ").append(d==null?active:MagirSessions.label(d))
+                .append("\n").append(w.getString("status_for_"+active,"Подготовка"));
+        }else b.append("\nСейчас нет активной обработки");
+        int pos=0;
+        for(String name:readQueue(c)){
+            if(name.equals(active)||name.equals(voice))continue;
+            File d=MagirSessions.find(c,name);if(d==null)continue;
+            b.append("\nОчередь ").append(++pos).append(" · ").append(MagirSessions.label(d));
+        }
+        if(pos==0)b.append("\nОчередь пуста");
+        return b.toString();
+    }
     private void writeQueue(ArrayList<String> queue){
         JSONArray a=new JSONArray();
         for(String name:queue)a.put(name);
@@ -274,7 +296,8 @@ public final class MagirWhisperService extends Service {
         String result="Прервано";
         try{
             telemetry.awaitCool(this::status);
-            File model=WhisperModelInstaller.install(this,this::status);
+            File model=WhisperModelInstaller.installSelected(this,this::status);
+            p().edit().putString("model_for_"+dir.getName(),model.getName()).apply();
             File[] parts=MagirSessions.audio(dir);
             if(parts.length==0)throw new IllegalStateException("Завершённых аудиофрагментов нет");
             engine=new WhisperEngine(this,model.getAbsolutePath());
@@ -338,7 +361,7 @@ public final class MagirWhisperService extends Service {
                         long work=Math.max(0,android.os.SystemClock.elapsedRealtime()-partStart-(telemetry.coolingElapsed()-coolingBefore));
                         telemetry.part(Math.round(length*1000),work);
                         totalWorkMs+=work;totalAudioMs+=Math.round(length*1000);processed++;
-                        String metrics="Потоки: "+engine.getThreads()+" · аудио "+elapsed(Math.round(length*1000))+
+                        String metrics=(model.getName().contains("q5")?"Small Q5 · ":"Small · ")+"Потоки: "+engine.getThreads()+" · аудио "+elapsed(Math.round(length*1000))+
                             " · WAV "+elapsed(converted-partStart)+" · Whisper "+elapsed(Math.max(0,recognized-recognitionStarted-(telemetry.coolingElapsed()-recognitionCoolingBefore)))+
                             " · всего "+elapsed(work);
                         p().edit().putString("speed_for_"+dir.getName(),metrics).apply();

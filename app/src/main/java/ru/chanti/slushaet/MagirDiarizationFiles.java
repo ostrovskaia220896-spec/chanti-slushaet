@@ -78,6 +78,7 @@ final class MagirDiarizationFiles {
                                 speakerOffset+start,speakerOffset+end,id));
                     }
                 }
+                TranscriptRows sourceRows=new TranscriptRows();
                 JSONArray textSegments=whisper.optJSONArray("segments");
                 boolean[] detected=new boolean[textSegments==null?0:textSegments.length()];
                 if(textSegments!=null){
@@ -113,15 +114,8 @@ final class MagirDiarizationFiles {
                         // Without word timestamps, mark the ambiguity rather than invent a split.
                         if(!suspicious&&text.matches("(?s)^\\s*[-—–].*\\s[-—–]\\s+.+")&&!"unknown".equals(speaker))
                             {speaker="multiple";reason="dialogue_ambiguity";}
-                        quality.merge(reason,1,Integer::sum);
                         String time=start>=0?clock(whisperOffset+start):"время не определено";
-                        if(suspicious){
-                            suspiciousCount++;
-                            out.write("["+time+"] [ПРОВЕРИТЬ: возможное зацикливание Whisper; голос не назначен] "+text);
-                        }else{
-                            out.write("["+time+"] ["+label(speaker,names)+"] "+text);
-                        }
-                        out.newLine();
+                        sourceRows.add("["+time+"]",text,new TranscriptRows.Label(label(speaker,names),reason,suspicious));
                     }
                 }
                 JSONArray untimed=whisper.optJSONArray("untimedText");
@@ -139,14 +133,20 @@ final class MagirDiarizationFiles {
                                             flagged=true;
                                 }
                             }
-                            if(flagged){
-                                suspiciousCount++;
-                                out.write("[время не определено] [ПРОВЕРИТЬ: возможное зацикливание Whisper; голос не назначен] "+text);
-                            }else{
-                                out.write("[время не определено] [Голос не определён] "+text);
-                            }
-                            out.newLine();
+                            sourceRows.add("["+clock(whisperOffset)+"]",text,new TranscriptRows.Label("Голос не определён",flagged?"whisper_repetition":"invalid_time",flagged));
                         }
+                    }
+                }
+                File originalText=new File(dir,MagirFileRules.transcriptForAudio(parts[p].getName()));
+                if(!originalText.isFile())throw new IllegalStateException("Нет исходного TXT: "+parts[p].getName());
+                try(java.io.BufferedReader reader=new java.io.BufferedReader(new java.io.InputStreamReader(new FileInputStream(originalText),StandardCharsets.UTF_8))){
+                    String line;
+                    while((line=reader.readLine())!=null){
+                        if(line.trim().isEmpty())continue;
+                        TranscriptRows.Label row=sourceRows.take(line);
+                        quality.merge(row.reason,1,Integer::sum);
+                        if(row.suspicious)suspiciousCount++;
+                        out.write(TranscriptRows.render(line,row));out.newLine();
                     }
                 }
                 out.newLine();
@@ -160,7 +160,8 @@ final class MagirDiarizationFiles {
                 +" · недостаточное пересечение: "+quality.getOrDefault("low_overlap",0)
                 +" · несколько голосов: "+(quality.getOrDefault("multiple_acoustic",0)+quality.getOrDefault("dialogue_ambiguity",0))
                 +" · некорректное время: "+quality.getOrDefault("invalid_time",0)
-                +" · подозрительный текст: "+quality.getOrDefault("whisper_repetition",0)+"\n");
+                +" · подозрительный текст: "+quality.getOrDefault("whisper_repetition",0)
+                +" · исходная строка без совпадения: "+quality.getOrDefault("source_unmatched",0)+"\n");
         }catch(Exception error){
             temporary.delete();
             throw error;

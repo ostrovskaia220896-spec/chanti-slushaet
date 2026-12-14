@@ -26,7 +26,47 @@ final class WhisperModelInstaller {
     private static final long EXPECTED=487601967L;
     private static final long MAX=600L*1024*1024;
     interface Status { void update(String text); }
+    private static final String FAST_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/c521a4b02f422512d734391fdf08bb08c0862f68/ggml-small-q5_1.bin?download=true";
+    private static final long FAST_SIZE=190085487L;
+    private static final String FAST_HASH="ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
     private WhisperModelInstaller(){}
+    static boolean fastSelected(Context c){return c.getSharedPreferences("magir_performance",0).getBoolean("whisper_q5",false);}
+    static void selectFast(Context c,boolean fast){c.getSharedPreferences("magir_performance",0).edit().putBoolean("whisper_q5",fast).apply();}
+    static String selectedName(Context c){return fastSelected(c)?"Small Q5 (190 МБ, эксперимент)":"Small (488 МБ)";}
+    static File selectedFile(Context c){return fastSelected(c)?fastFile(c):file(c);}
+    private static File fastFile(Context c){return new File(file(c).getParentFile(),"ggml-small-q5_1.bin");}
+    static boolean selectedInstalled(Context c){return fastSelected(c)?fastInstalled(c):installed(c);}
+    private static boolean fastInstalled(Context c){
+        return fastFile(c).isFile()&&fastFile(c).length()==FAST_SIZE&&c.getSharedPreferences("whisper_model_v10",0).getBoolean("q5_verified",false);
+    }
+    static File installSelected(Context c,Status status)throws Exception{
+        if(!fastSelected(c))return install(c,status);
+        if(fastInstalled(c))return fastFile(c);
+        File parent=folder(c);
+        File partial=new File(parent,"ggml-small-q5_1.bin.download");
+        if(partial.length()>FAST_SIZE)partial.delete();
+        if(partial.length()!=FAST_SIZE)fetch(FAST_URL,partial,status,FAST_SIZE);
+        status.update("Проверяю компактную модель Whisper…");
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=new BufferedInputStream(new FileInputStream(partial))){
+            byte[] buf=new byte[65536];int n;
+            while((n=in.read(buf))!=-1){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+                digest.update(buf,0,n);
+            }
+        }
+        StringBuilder hash=new StringBuilder();
+        for(byte b:digest.digest())hash.append(String.format(Locale.US,"%02x",b&255));
+        if(partial.length()!=FAST_SIZE||!FAST_HASH.equals(hash.toString())){
+            partial.delete();throw new SecurityException("Компактная модель не прошла проверку SHA-256");
+        }
+        File target=fastFile(c);
+        if(target.exists()&&!target.delete())throw new java.io.IOException("Нельзя заменить компактную модель");
+        if(!partial.renameTo(target))throw new java.io.IOException("Не удалось сохранить компактную модель");
+        c.getSharedPreferences("whisper_model_v10",0).edit().putBoolean("q5_verified",true).commit();
+        status.update("Компактная модель проверена; обычная модель не изменена.");
+        return target;
+    }
 
     static File file(Context ctx){
         return new File(new File(ctx.getFilesDir(),"whisper"),"ggml-small.bin");
@@ -58,7 +98,7 @@ final class WhisperModelInstaller {
             status.update(i==0?"Загружаю Whisper Small (488 МБ)…":
                 "Первый сервер не ответил. Пробую запасной источник модели…");
             try{
-                fetch(SOURCES[i],partial,status);
+                fetch(SOURCES[i],partial,status,EXPECTED);
                 return verifyAndInstall(ctx,partial,status);
             }catch(InterruptedException e){throw e;}
             catch(SecurityException e){throw e;}
@@ -72,7 +112,7 @@ final class WhisperModelInstaller {
                 (last==null?"сеть недоступна":readable(last))+
                 ". Можно скачать файл через браузер и выбрать его в приложении.");
     }
-    private static void fetch(String source,File partial,Status status)throws Exception{
+    private static void fetch(String source,File partial,Status status,long expected)throws Exception{
         long have=partial.length();
         HttpURLConnection connection=(HttpURLConnection)new URL(source).openConnection();
         connection.setConnectTimeout(25000);
@@ -100,17 +140,17 @@ final class WhisperModelInstaller {
                     if(Thread.currentThread().isInterrupted())throw new InterruptedException();
                     if(n==0)continue;
                     total+=n;
-                    if(total>MAX)throw new java.io.IOException("Скачан файл слишком большого размера");
+                    if(total>expected)throw new java.io.IOException("Скачан файл слишком большого размера");
                     out.write(buffer,0,n);
                     long now=System.currentTimeMillis();
                     if(now-last>2000){
-                        status.update("Загружено "+(total/1024/1024)+" из 465 МиБ");
+                        status.update("Загружено "+(total/1024/1024)+" из "+(expected/1024/1024)+" МиБ");
                         last=now;
                     }
                 }
                 out.getFD().sync();
             }
-            if(partial.length()!=EXPECTED)
+            if(partial.length()!=expected)
                 throw new java.io.IOException("Загрузка оборвалась на "+
                     (partial.length()/1024/1024)+" МиБ; можно продолжить");
         }finally{connection.disconnect();}

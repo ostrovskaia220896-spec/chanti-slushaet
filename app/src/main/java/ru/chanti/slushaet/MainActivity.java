@@ -46,8 +46,8 @@ public final class MainActivity extends Activity {
     private TextView musicTitle,musicArtist,musicStatus,listenerStatus,videoStatus;
     private TextView magirState,asrState,selectedState,diarizationState,voiceProfileState;
     private boolean profileImporting=false;
-    private TextView speedState,thermalState,voiceTimingState;
-    private Button speedMode,voiceSpeedMode,consentMode,autoVoiceMode;
+    private TextView speedState,thermalState,voiceTimingState,allProcessingState;
+    private Button speedMode,voiceSpeedMode,consentMode,autoVoiceMode,modelMode;
     private TextView consentState;
     private Button listen,record,transcribe,diarize,zip,txt,speakerTxt,chooser;
     private File pendingExportSession;
@@ -144,6 +144,7 @@ public final class MainActivity extends Activity {
         magir.addView(consentMode,space(6));
         magirState=text("",13,SUB,false);magir.addView(magirState,space(8));
         chooser=button("📂 Выбрать запись",false,v->chooseSession());
+        allProcessingState=text("",13,ACCENT,false);magir.addView(allProcessingState,space(12));
         magir.addView(chooser,space(12));
         selectedState=text("",13,ACCENT,false);magir.addView(selectedState,space(6));
         magir.addView(button("⬇ Импортировать старый ZIP",false,v->pickSessionZip()),space(8));
@@ -154,6 +155,8 @@ public final class MainActivity extends Activity {
         magir.addView(transcribe,space(13));
         speedMode=button("⚡ Скорость Whisper",false,v->chooseSpeedMode());
         magir.addView(speedMode,space(8));
+        modelMode=button("Модель Whisper",false,v->chooseWhisperModel());
+        magir.addView(modelMode,space(8));
         speedState=text("",12,SUB,false);magir.addView(speedState,space(6));
         thermalState=text("",12,SUB,false);magir.addView(thermalState,space(6));
         voiceTimingState=text("",12,SUB,false);magir.addView(voiceTimingState,space(6));
@@ -377,13 +380,27 @@ public final class MainActivity extends Activity {
         if(MagirWhisperService.isQueuedOrRunning(this,chosen.getName())){
             Toast.makeText(this,"Эта запись уже в очереди или обрабатывается",Toast.LENGTH_LONG).show();return;
         }
-        if(WhisperModelInstaller.installed(this)){launchTranscriber();return;}
+        if(WhisperModelInstaller.selectedInstalled(this)){launchTranscriber();return;}
         new AlertDialog.Builder(this).setTitle("Точная русская расшифровка Whisper")
-            .setMessage("Загрузить проверенную модель Whisper Small (~488 МБ) с Hugging Face? " +
+            .setMessage("Загрузить проверенную модель Whisper "+WhisperModelInstaller.selectedName(this)+" с Hugging Face? " +
                 "Скачивание один раз и только по твоему согласию. Затем весь звук обрабатывается на телефоне. " +
                 "Понадобится достаточно памяти, свободного места и времени. " +
                 "Модель не различает игроков и может ошибаться в магических именах.")
             .setPositiveButton("Скачать и расшифровать",(d,w)->launchTranscriber())
+            .setNegativeButton("Отмена",null).show();
+    }
+    private void chooseWhisperModel(){
+        if(MagirWhisperService.isBusy(this)||MagirDiarizationService.isBusy(this)){
+            Toast.makeText(this,"Модель можно сменить после завершения обработки",Toast.LENGTH_SHORT).show();return;
+        }
+        new AlertDialog.Builder(this).setTitle("Модель Whisper")
+            .setMessage("Обычная Small остаётся на телефоне. Компактная Q5 (190 МБ) может работать быстрее, но точность и скорость ещё проверяем. Загрузка только с согласия, звук не отправляется в сеть.")
+            .setPositiveButton("Компактная Q5",(d,w)->{
+                WhisperModelInstaller.selectFast(this,true);update();
+            })
+            .setNeutralButton("Обычная Small",(d,w)->{
+                WhisperModelInstaller.selectFast(this,false);update();
+            })
             .setNegativeButton("Отмена",null).show();
     }
     private void chooseSpeedMode(){
@@ -545,7 +562,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{
                     Toast.makeText(this,"Модель проверена! Запускаю расшифровку.",
                         Toast.LENGTH_LONG).show();
-                    launchTranscriber();
+                    WhisperModelInstaller.selectFast(this,false);launchTranscriber();
                 });
             }catch(Exception error){
                 String message=WhisperModelInstaller.readable(error);
@@ -721,6 +738,8 @@ public final class MainActivity extends Activity {
              " · "+Math.max(0,(System.currentTimeMillis()-started)/60000)+" мин":
             !lastError.isEmpty()?lastError:
             "Запись выключена · выбери нужную сессию ниже");
+        allProcessingState.setText(MagirWhisperService.queueSummary(this));
+        modelMode.setText("Модель Whisper: "+WhisperModelInstaller.selectedName(this));
         File selectedForStatus=sessionDir();
         String asrText=getSharedPreferences(MagirWhisperService.PREF,MODE_PRIVATE)
             .getString(selectedForStatus==null?"status":
@@ -749,7 +768,7 @@ public final class MainActivity extends Activity {
             currentRecording?"⏸ Сначала заверши эту запись":
             done&&timed?"✓ Все фрагменты расшифрованы":
             done?"🕒 Подготовить временные отметки Whisper":
-            busy?"＋ Добавить в очередь":"📝 Точная расшифровка Whisper (русский)");
+            busy?"＋ Добавить в очередь":"📝 Расшифровка Whisper (русский)");
         transcribe.setEnabled(has&&(!done||!timed)&&!queued&&!currentRecording);
         boolean diarBusy=MagirDiarizationService.isBusy(this);
         String diarStatus=getSharedPreferences(MagirDiarizationService.PREF,MODE_PRIVATE)

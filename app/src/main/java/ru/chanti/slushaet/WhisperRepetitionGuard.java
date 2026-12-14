@@ -58,13 +58,44 @@ final class WhisperRepetitionGuard {
                 Segment last = segments.get(end - 1);
                 long span = last.endMs - first.startMs;
                 if (first.startMs >= 0 && last.endMs > first.startMs
-                        && span >= (words==2?30_000L:MIN_REPEATED_SPAN_MS)) {
+                        && (span >= (words==2?30_000L:MIN_REPEATED_SPAN_MS)
+                            || (words>=3&&end-start>=5&&span>=5_000L))) {
                     for (int i = start; i < end; i++) flagged[i] = true;
                 }
             }
             start = end > start + 1 ? end : start + 1;
         }
+        markAlternatingLoops(segments,flagged);
         return flagged;
+    }
+
+    /** Also catch repeating dialogue cycles, not just identical adjacent segments. */
+    private static void markAlternatingLoops(List<Segment> segments,boolean[] flagged){
+        List<String> phrases=new ArrayList<>();
+        for(Segment seg:segments)phrases.add(normalize(seg.text));
+        for(int i=0;i<segments.size();i++)for(int period=2;period<=4;period++){
+            if(i+period*4>segments.size())continue;
+            int words=0;boolean distinct=false,valid=true;
+            for(int j=0;j<period;j++){
+                String p=phrases.get(i+j);words+=wordCount(p);
+                if(p.isEmpty())valid=false;
+                if(!p.equals(phrases.get(i)))distinct=true;
+            }
+            if(!valid||!distinct||words<6)continue;
+            int end=i+period;
+            while(end<segments.size()&&phrases.get(end).equals(phrases.get(i+(end-i)%period))){
+                Segment prev=segments.get(end-1),cur=segments.get(end);
+                if(prev.endMs>=0&&cur.startMs>=0&&cur.startMs-prev.endMs>MAX_GAP_MS)break;
+                end++;
+            }
+            int repeats=(end-i)/period;
+            if(repeats>=4){
+                int limit=i+repeats*period;
+                long span=segments.get(limit-1).endMs-segments.get(i).startMs;
+                if(segments.get(i).startMs>=0&&span>=8_000L)
+                    for(int j=i;j<limit;j++)flagged[j]=true;
+            }
+        }
     }
 
     /**
