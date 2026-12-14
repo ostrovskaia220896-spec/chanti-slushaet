@@ -130,14 +130,23 @@ final class MusicEventOutbox extends SQLiteOpenHelper {
     }
 
     static JSONArray pendingBatch(Context context, int requestedLimit) {
+        return pendingBatch(context,requestedLimit,0L);
+    }
+    static int pendingSince(Context context,long since){
+        MusicEventOutbox helper=new MusicEventOutbox(context);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM "+TABLE+" WHERE status='pending' AND created_at>=?",new String[]{String.valueOf(since)})){
+            return c.moveToFirst()?c.getInt(0):0;
+        }finally{helper.close();}
+    }
+    static JSONArray pendingBatch(Context context, int requestedLimit,long since) {
         int limit = Math.max(1, Math.min(MAX_BATCH_SIZE, requestedLimit));
         JSONArray result = new JSONArray();
         MusicEventOutbox helper = new MusicEventOutbox(context);
         Cursor cursor = null;
         try {
             cursor = helper.getReadableDatabase().query(
-                TABLE, new String[]{"payload"}, "status='pending'", null,
-                null, null, "created_at ASC", String.valueOf(limit));
+                TABLE, new String[]{"payload"}, "status='pending' AND created_at>=?", new String[]{String.valueOf(since)},
+                null, null, "created_at ASC,rowid ASC", String.valueOf(limit));
             while (cursor.moveToNext()) {
                 try {
                     result.put(new JSONObject(cursor.getString(0)));

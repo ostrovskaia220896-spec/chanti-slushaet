@@ -56,6 +56,7 @@ public final class MusicMonitorService extends Service {
                 android.util.Log.w("MusicMonitor","Observation unavailable",error);
                 TrackStore.lost(MusicMonitorService.this);
             }
+            MusicOnline.kick(MusicMonitorService.this);
             handler.postDelayed(this,2000);
         }
     };
@@ -73,7 +74,7 @@ public final class MusicMonitorService extends Service {
             if(Build.VERSION.SDK_INT>=34)startForeground(ID,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             else startForeground(ID,notification());
             if(!TrackStore.active(this)){stopSelf();return START_NOT_STICKY;}
-            running=true;
+            running=true;MusicOnline.schedule(this);
             handler.removeCallbacks(tick);handler.post(tick);
             return START_STICKY;
         }catch(RuntimeException error){

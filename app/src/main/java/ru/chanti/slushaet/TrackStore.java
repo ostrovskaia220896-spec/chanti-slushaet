@@ -60,6 +60,7 @@ public final class TrackStore {
             next.put(e);
             for(int i=0;i<old.length()&&i<499;i++)next.put(old.get(i));
             a.edit().putString("events",next.toString()).apply();
+            MusicOnline.kick(context);
         }catch(Exception error){
             android.util.Log.e("TrackStore","Could not record music event",error);
         }
@@ -206,7 +207,7 @@ public final class TrackStore {
         ensureOutboxMigration(c);
     }
     static synchronized int outboxPending(Context c){
-        return p(c).getInt("outbox_pending",0);
+        try{return MusicEventOutbox.pendingCount(c);}catch(RuntimeException e){return p(c).getInt("outbox_pending",0);}
     }
     static synchronized String outboxError(Context c){
         return p(c).getString("outbox_error","");

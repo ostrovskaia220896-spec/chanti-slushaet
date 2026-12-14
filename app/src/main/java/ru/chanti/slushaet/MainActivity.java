@@ -68,6 +68,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        MusicOnline.schedule(this);MusicOnline.kick(this);
         if(pendingListen&&hasListener()){
             pendingListen=false;
             startMusic();
@@ -111,7 +112,7 @@ public final class MainActivity extends Activity {
         sc.addView(root);setContentView(sc);
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         root.addView(text("🎧 Чанти слушает",26,WHITE,true));
-        root.addView(text("Музыка — для этого чата. «Магир» — для другого.",15,SUB,false),space(8));
+        root.addView(text("Музыка — в «Музыкальный дневник opener». «Магир» — отдельно.",15,SUB,false),space(8));
 
         LinearLayout music=card(root);
         music.addView(text("🎶 МУЗЫКА",19,WHITE,true));
@@ -122,10 +123,10 @@ public final class MainActivity extends Activity {
         musicTitle=text("",22,ACCENT,true);music.addView(musicTitle,space(18));
         musicArtist=text("",16,WHITE,false);music.addView(musicArtist,space(4));
         musicStatus=text("",13,SUB,false);music.addView(musicStatus,space(7));
-        music.addView(button("📋 Скопировать последний сеанс для нашего чата",false,v->copyDiary()),space(12));
+        music.addView(button("🌐 Подключение музыкального дневника",false,v->showMusicOnline()),space(12));
+        music.addView(button("📋 Скопировать последний сеанс для нашего чата",false,v->copyDiary()),space(8));
         music.addView(button("📄 Сохранить всю музыкальную историю TXT",false,v->saveMusicHistory()),space(8));
-        music.addView(text("События сохраняются в локальной очереди на телефоне. " +
-            "Прямая доставка в существующий чат ещё подключается.",12,SUB,false),space(9));
+        music.addView(text("Онлайн-режим передаёт только новые музыкальные события после привязки. Старый журнал, аудио Магира и видео не отправляются. Доставка в чат проверяется отдельно.",12,SUB,false),space(9));
 
         LinearLayout video=card(root);
         video.addView(text("📺 ВИДЕО · проверка медиаданных",18,WHITE,true));
@@ -212,6 +213,26 @@ public final class MainActivity extends Activity {
                 "Разрешай доступ, только если согласна с таким разрешением.")
             .setPositiveButton("Открыть настройки",(d,w)->{
                 pendingListen=true;startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void showMusicOnline(){
+        if(MusicOnline.enabled(this)){
+            new AlertDialog.Builder(this).setTitle("Музыкальный сервер")
+                .setMessage(MusicOnline.status(this))
+                .setPositiveButton("Повторить отправку",(d,w)->MusicOnline.kick(this))
+                .setNeutralButton("Отключить",(d,w)->{MusicOnline.disable(this);update();})
+                .setNegativeButton("Закрыть",null).show();return;
+        }
+        android.widget.EditText code=new android.widget.EditText(this);
+        code.setSingleLine(true);code.setHint("Одноразовый код");
+        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("Привязка музыкального дневника")
+            .setMessage("Разрешить отправку названий песен, исполнителей, времени, длительности и рейтингов из плеера на отдельный личный сервер? Только новые события; ранее сохранённая история и аудио не отправляются.")
+            .setView(code).setPositiveButton("Подключить",(d,w)->{
+                Toast.makeText(this,"Проверяю привязку",Toast.LENGTH_SHORT).show();
+                MusicOnline.pair(this,code.getText().toString().trim(),(ok,msg)->runOnUiThread(()->{
+                    Toast.makeText(this,msg,Toast.LENGTH_LONG).show();update();
+                }));
             }).setNegativeButton("Отмена",null).show();
     }
     private void copyDiary(){
@@ -719,7 +740,7 @@ public final class MainActivity extends Activity {
         String queueStatus=outboxError.isEmpty()?
             "Локальная очередь: "+TrackStore.outboxPending(this)+" событий":
             "Локальная очередь: ошибка сохранения ("+outboxError+")";
-        musicStatus.setText(playbackStatus+"\n"+queueStatus);
+        musicStatus.setText(playbackStatus+"\n"+queueStatus+"\n"+MusicOnline.status(this));
         videoStatus.setText(song.active?VideoStore.current(this):"Наблюдение выключено");
 
         boolean r=recording();
